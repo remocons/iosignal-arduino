@@ -60,13 +60,19 @@ class BohoClock
 
   private:
     bool hasServerSample = false;
-    uint64_t lastServerTimeMs = 0;
+    // Clocks are (seconds, milliseconds) pairs, compared in that order: no 64-bit math, which an
+    // 8-bit board does slowly and in a lot of flash.
+    uint32_t lastServerSec = 0;
+    uint16_t lastServerMs = 0;
     uint16_t lastServerCounter = 0;
-    int64_t clockCorrectionMs = 0;
+    // Kept within +-MAX_CORRECTION_SEC seconds (observeServerClock), so it fits 32 bits.
+    int32_t clockCorrectionMs = 0;
     uint8_t correctionRemainder = 0;
     bool hasSendClock = false;
-    uint64_t lastSendTimeMs = 0;
+    uint32_t lastSendSec = 0;
+    uint16_t lastSendMs = 0;
     uint16_t lastSendCounter = 0;
+    static const int32_t MAX_CORRECTION_SEC = 2000000; // about 23 days; slewing 10% would take longer anyway
 };
 
 inline BohoClock::BohoClock()
@@ -109,12 +115,13 @@ inline void BohoClock::refreshTime( void)
   ++counter.u16;
   // Accumulate fractional correction across frequent (even 1 ms) loop calls.
   // Slewing by at most 10% preserves monotonic time and avoids timeout jumps.
-  uint64_t advance = delta;
+  // Never more than 1.1 x delta: no overflow unless loop() stops for about 45 days.
+  uint32_t advance = delta;
   if (serverClockActive && clockCorrectionMs) {
     const uint8_t fraction = correctionRemainder + delta % 10;
     const uint32_t budget = delta / 10 + fraction / 10;
     correctionRemainder = fraction % 10;
-    const uint64_t remaining = clockCorrectionMs < 0 ? -clockCorrectionMs : clockCorrectionMs;
+    const uint32_t remaining = clockCorrectionMs < 0 ? (uint32_t)-clockCorrectionMs : (uint32_t)clockCorrectionMs;
     const uint32_t applied = remaining < budget ? (uint32_t)remaining : budget;
     if (clockCorrectionMs < 0) {
       advance -= applied;
@@ -144,26 +151,30 @@ inline uint16_t BohoClock::getMilTime()
 inline bool BohoClock::nextSendClock(uint8_t *clock8)
 {
   refreshTime();
-  uint64_t timeMs = (uint64_t)secTime.u32 * 1000 + milTime.u16;
+  u32buf4 seconds;
+  u16buf2 milliseconds;
+  seconds.u32 = secTime.u32;
+  milliseconds.u16 = milTime.u16;
   uint16_t sequence = counter.u16;
   // Clock correction, explicit setTime(), loop-driven counter wrap and E2E
   // interleaving must never reuse an outgoing clock/counter combination.
-  if (hasSendClock && (timeMs < lastSendTimeMs ||
-      (timeMs == lastSendTimeMs && sequence <= lastSendCounter))) {
-    timeMs = lastSendTimeMs;
+  if (hasSendClock && (seconds.u32 < lastSendSec || (seconds.u32 == lastSendSec &&
+      (milliseconds.u16 < lastSendMs || (milliseconds.u16 == lastSendMs && sequence <= lastSendCounter))))) {
+    seconds.u32 = lastSendSec;
+    milliseconds.u16 = lastSendMs;
     sequence = lastSendCounter + 1;
-    if (!sequence) ++timeMs;
+    if (!sequence && ++milliseconds.u16 == 1000) {
+      milliseconds.u16 = 0;
+      // The 32-bit seconds are exhausted.
+      if (++seconds.u32 == 0) { sendClockValid = false; return false; }
+    }
   }
-  sendClockValid = timeMs <= (uint64_t)0xffffffffUL * 1000 + 999;
-  if (!sendClockValid) return false;
+  sendClockValid = true;
   hasSendClock = true;
-  lastSendTimeMs = timeMs;
+  lastSendSec = seconds.u32;
+  lastSendMs = milliseconds.u16;
   lastSendCounter = sequence;
   counter.u16 = sequence;
-  u32buf4 seconds;
-  u16buf2 milliseconds;
-  seconds.u32 = timeMs / 1000;
-  milliseconds.u16 = timeMs % 1000;
   memcpy(clock8, seconds.buf, 4);
   memcpy(clock8 + 4, milliseconds.buf, 2);
   memcpy(clock8 + 6, counter.buf, 2);
@@ -198,18 +209,22 @@ inline void BohoClock::observeServerClock(uint32_t seconds, uint16_t millisecond
                                    uint16_t sequence, uint32_t receivedAt)
 {
   if (!serverClockActive) return;
-  const uint64_t serverMs = (uint64_t)seconds * 1000 + milliseconds;
   // Duplicate or older envelopes may still be handled by the caller, but must
   // not steer the clock again. The server JS sender has a monotonic wire clock.
-  if (hasServerSample && (serverMs < lastServerTimeMs ||
-      (serverMs == lastServerTimeMs && sequence <= lastServerCounter))) return;
+  if (hasServerSample && (seconds < lastServerSec || (seconds == lastServerSec &&
+      (milliseconds < lastServerMs || (milliseconds == lastServerMs && sequence <= lastServerCounter))))) return;
   refreshTime();
   hasServerSample = true;
-  lastServerTimeMs = serverMs;
+  lastServerSec = seconds;
+  lastServerMs = milliseconds;
   lastServerCounter = sequence;
   // Account for local decryption time; unknown network delay is not estimated.
-  const uint64_t target = serverMs + (uint32_t)(lastTime - receivedAt);
-  clockCorrectionMs = (int64_t)target - ((int64_t)secTime.u32 * 1000 + milTime.u16);
+  // The seconds apart, without wrapping, clamped so the correction fits 32 bits.
+  const uint32_t apart = seconds >= secTime.u32 ? seconds - secTime.u32 : secTime.u32 - seconds;
+  const int32_t limited = apart > (uint32_t)MAX_CORRECTION_SEC ? MAX_CORRECTION_SEC : (int32_t)apart;
+  const int32_t sec = seconds >= secTime.u32 ? limited : -limited;
+  clockCorrectionMs = sec * 1000 + ((int32_t)milliseconds - (int32_t)milTime.u16) +
+                      (int32_t)(uint32_t)(lastTime - receivedAt);
   if (!clockCorrectionMs) correctionRemainder = 0;
 }
 

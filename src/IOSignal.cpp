@@ -10,7 +10,6 @@ IOSignal::IOSignal()
 {
   // The clock (BohoClock) and cong (CongPacket) are already zeroed by their own constructors.
   state = IO_CLOSED;
-  packetLength.u32 = 0;
 }
 
 
@@ -35,8 +34,8 @@ void IOSignal::loop()
       if(this->client->connect( _host , _port) ){
         state = IO_OPEN;
         openedAt = millis();
-        lastRxMs = openedAt;
-        pingPending = false;
+        lastRxMs = pingSentMs = openedAt;
+        pingPending = sentSinceAck = false;
         connectFailLogged = false;
       } else if (!connectFailLogged) {
         connectFailLogged = true;
@@ -54,7 +53,7 @@ void IOSignal::loop()
     return;
   }
 
-  // The server answered nothing since our PING: the connection is dead although it still looks
+  // No PONG since our PING: the connection is dead (or one way is) although it still looks
   // connected. Drop it; the next loop() connects again.
   if (pingPending && millis() - pingSentMs > PONG_TIMEOUT_MS) {
 #if !defined(__AVR__) // an Uno sketch has no flash to spare for this line; the reconnect shows in the sketch's own log
@@ -66,8 +65,10 @@ void IOSignal::loop()
     return;
   }
 
-  // Follows what was received: sending does not show the server is there.
-  if (!pingPending && millis() - lastRxMs > pingPeriod * 1000UL)
+  // Quiet for pingPeriod (sending does not show the server is there), or sent something with no
+  // PONG for ACTIVE_PING_MS (receiving does not show the server gets what this board sends).
+  if (!pingPending && (millis() - lastRxMs > pingPeriod * 1000UL ||
+                       (sentSinceAck && millis() - pingSentMs > ACTIVE_PING_MS)))
   {
     ping();
     if (state == IO_CLOSED) return; // the write failed
@@ -94,9 +95,7 @@ void IOSignal::loop()
   if (!cong.ready()) return;
   if (!cong._buffer || !cong._payloadLength) { cong.clear(); return; }
 
-  lastTxRxTime = getUnixTime();
   lastRxMs = millis();
-  pingPending = false;
 
   uint8_t *tmpbuf = NULL;
   uint32_t len = cong._payloadLength;
@@ -135,8 +134,9 @@ void IOSignal::loop()
 
     // Serial.println(F(">> E2"));
     if (len < MetaSize_ENC) { cong.clear(); return; }
-    memcpy(packetLength.buf, cong._buffer + 1, 4);
-    const uint32_t encHeaderSize = packetLength.u32;
+    u32buf4 headerSize;
+    memcpy(headerSize.buf, cong._buffer + 1, 4);
+    const uint32_t encHeaderSize = headerSize.u32;
     // The body (an ENC_PACK) is read by the sketch with decrypt_e2e().
     if (encHeaderSize < 3 || encHeaderSize > len - MetaSize_ENC ||
         len - MetaSize_ENC - encHeaderSize < MetaSize_ENC_PACK) {
@@ -179,6 +179,8 @@ void IOSignal::loop()
 
   case MsgType::PONG:
   {
+    // Only a PONG answers our PING (see PONG_TIMEOUT_MS).
+    pingPending = sentSinceAck = false;
     break;
   }
 
@@ -275,8 +277,8 @@ void IOSignal::loop()
       if( this->client->connect( IPAddress(message[1], message[2], message[3], message[4]), port ) ){
         state = IO_OPEN;
         openedAt = millis();
-        lastRxMs = openedAt;
-        pingPending = false;
+        lastRxMs = pingSentMs = openedAt;
+        pingPending = sentSinceAck = false;
       }
       if (tmpbuf != NULL) free(tmpbuf);
       return;
@@ -328,16 +330,14 @@ void IOSignal::loop()
 }
 
 
-// The 128-byte line lives on the stack only while a log callback is set and a line is written.
-// Log lines use only %s (a RAM string) and %u (unsigned int), and %%. A small formatter instead of vsnprintf keeps
-// printf out of AVR builds (about 1 KB of flash on an Uno). The format is in flash on AVR (IOS_TEXT/IOS_HINT).
-void IOSignal::logLine(const char *format, ...)
+// The 128-byte line lives on the stack only while a line is written. Log lines use only %s (a RAM
+// string), %u (unsigned int) and %%. A small formatter instead of vsnprintf keeps printf out of AVR
+// builds. The format is in flash on AVR (IOS_TEXT/IOS_HINT). Only setLog() refers to this function,
+// so a sketch without a log does not link it (about 400 bytes of flash on an Uno).
+static void formatLog(void (*logCallback)(const char *), const char *format, va_list args)
 {
-  if (!logCallback) return;
   char line[128];
   size_t n = 0;
-  va_list args;
-  va_start(args, format);
 #if defined(__AVR__)
 #define IOS_FMT_CHAR(p) ((char)pgm_read_byte(p))
 #else
@@ -363,9 +363,17 @@ void IOSignal::logLine(const char *format, ...)
     }
   }
 #undef IOS_FMT_CHAR
-  va_end(args);
   line[n] = 0;
   logCallback(line);
+}
+
+void IOSignal::logLine(const char *format, ...)
+{
+  if (!logFormatter) return;
+  va_list args;
+  va_start(args, format);
+  logFormatter(logCallback, format, args);
+  va_end(args);
 }
 
 void IOSignal::begin(Client *client, const char *_host, uint16_t _port )
@@ -419,7 +427,7 @@ void IOSignal::send(const uint8_t *buffer, uint32_t size)
     state = IO_CLOSED;
     return;
   }
-  lastTxRxTime = getUnixTime();
+  if (buffer[0] != MsgType::PING && buffer[0] != MsgType::PONG) sentSinceAck = true;
 }
 
 void IOSignal::send_enc_mode(const uint8_t *buf, uint32_t bufSize)
@@ -747,6 +755,7 @@ void IOSignal::onError(void (*errorCallback)(uint8_t))
 void IOSignal::setLog(void (*logCallback)(const char *))
 {
   this->logCallback = logCallback;
+  logFormatter = logCallback ? formatLog : nullptr;
 }
 
 

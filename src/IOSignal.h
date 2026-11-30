@@ -6,6 +6,7 @@
 #include <CongPacket.h>
 #include "Boho.h" // Boho on Ascon (NIST SP 800-232), part of this library since 10.0.0
 #include "Client.h"
+#include <stdarg.h>
 
 // Log texts stay in flash on AVR (an UNO has 2 KB of RAM); elsewhere they are plain strings.
 #if defined(__AVR__)
@@ -23,9 +24,14 @@
 // A connection that gets no server hello in this time is dropped and retried (wrong port, other service).
 #define SERVER_HELLO_TIMEOUT_MS 10000
 #define RECONNECT_WAIT_MS 3000 // between a lost connection (or a failed attempt) and the next attempt
-// After a PING (sent when nothing was received for pingPeriod): with nothing from the server in this
-// time the connection is dropped and opened again. A lost Wi-Fi link can leave it looking connected.
+// After a PING: with no PONG from the server in this time the connection is dropped and opened again.
+// A lost Wi-Fi link can leave it looking connected. Only a PONG answers: other messages show that the
+// server reaches this board, not that this board reaches the server.
 #define PONG_TIMEOUT_MS 15000
+// A PING goes out when nothing was received for pingPeriod, and also this long after the last PING
+// when the sketch sent something since then, even while messages keep coming in. On weak Wi-Fi
+// commands may arrive while the board's replies ($state) are stuck; this notices it.
+#define ACTIVE_PING_MS 20000
 #define MAX_CID_LEN 12
 #define MAX_REASON_LEN 32
 
@@ -164,10 +170,8 @@ public:
   void clear(void);
 
   uint8_t _buffer[DEFAULT_TX_BUF_SIZE];
-  union u32buf4 packetLength;
   char cid[MAX_CID_LEN + 1] = {0};
   char lastReason[MAX_REASON_LEN + 1] = {0}; // server reason of the last AUTH_CLEAR
-  uint32_t lastTxRxTime = 0; // seconds
   uint32_t pingPeriod = 50;  // seconds
   uint8_t encMode = ENC_MODE::AUTO;
   uint8_t state;
@@ -178,8 +182,9 @@ public:
   uint16_t _port = 55488L;
   uint32_t openedAt = 0;          // millis() when the TCP connection opened
   uint32_t lastRxMs = 0;          // millis() when the last message arrived
-  uint32_t pingSentMs = 0;        // millis() of a PING not answered yet
-  bool pingPending = false;
+  uint32_t pingSentMs = 0;        // millis() of the last PING (or of connecting)
+  bool pingPending = false;       // a PING is waiting for its PONG
+  bool sentSinceAck = false;      // something besides PING/PONG went out since the last PONG
   uint32_t retryAt = 0;           // millis() when the connection was found closed, or of the last attempt
   bool connectFailLogged = false; // one log line per run of failed connects
   // printf-style log line for setLog(); format is IOS_TEXT(...). Does nothing without a log callback.
@@ -193,6 +198,8 @@ private:
   void (*readyCallback)(void) = nullptr;
   void (*errorCallback)(uint8_t) = nullptr;
   void (*logCallback)(const char *) = nullptr;
+  // Set by setLog(): a sketch that never calls it does not link the formatter.
+  void (*logFormatter)(void (*)(const char *), const char *, va_list) = nullptr;
 };
 
 #endif

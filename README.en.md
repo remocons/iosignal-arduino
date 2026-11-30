@@ -149,6 +149,14 @@ Boho, which handles login and encryption, is in `src/Boho.cpp` and `src/BohoAsco
 
 ## Changes by version
 
+### 10.4.0
+
+- **Only a PONG answers a PING.** Before, anything received from the server counted as the answer. On weak Wi-Fi commands could keep arriving while the board's `$state` replies were stuck, and the board did not notice.
+- **A board that sent something checks every 20 s.** When the sketch sent something, a PING goes out 20 s (`ACTIVE_PING_MS`) after the last one even while messages come in; with no PONG in 15 s the board reconnects. Connecting sends too, so there is one check 20 s after connecting. A quiet connection pings every `pingPeriod` (50 s) as before.
+- **About 1.8 KB smaller on an Arduino Uno.** A sketch that never calls `setLog()` no longer carries the log formatter, and the clock works in 32 bits instead of 64 (the values sent are the same). `uno-ethernet-button` 28,612 → 26,810 bytes, RAM 986 → 973 bytes.
+- **The `lastTxRxTime` member is gone.** It was written and never read.
+- The version follows IOSignal JavaScript (10.0.2, then 10.4.0).
+
 ### 10.0.2
 
 - The library code is the same as 10.0.1; only examples changed.
