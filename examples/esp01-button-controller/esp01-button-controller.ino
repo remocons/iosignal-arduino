@@ -6,7 +6,7 @@
  *  a Remocon8266 board, a light or a group channel. No other pin is used.
  *  Board settings (IOSignalButtons.h, IOSignalBinding.h):
  *    target  the device to control (CID)
- *    b1      empty: all channels off when any is on, else all on
+ *    b1      empty: all channels off when any is on, else all on (a light or a fan: on/off)
  *            "s1"  toggle channel 1      "r2=1"  relay 2 on      "all=0"  all off
  *            "lamp1:toggle"  another device      "#lab:s2"  a group channel
  *  Remote changes: remocon pub "<this cid>@" "target=?k3vd"      remocon pub "<this cid>@" "b1=s2"
@@ -62,7 +62,8 @@ void sendInfo() {
   io.signal("@$ui", "b1");
 }
 
-// Whether the target is "on": the channel b1 names, or any channel for the default and "all".
+// Whether the target is "on": the key b1 names, or for the default and "all" any channel (r1, s1, ...),
+// or the "on" key of a target without channels (a light, a fan).
 bool targetOn() {
   iosignal::Action a;
   if (!iosignal::parseAction(b1.value(), &a)) return false;
@@ -71,11 +72,7 @@ bool targetOn() {
   char value[8];
   if ((a.kind == iosignal::ACTION_TOGGLE || a.kind == iosignal::ACTION_SET) && iosignal::stateValue(state, a.key, value, sizeof(value)))
     return strcmp(value, "1") == 0;
-  char keys[iosignal::CHANNELS_MAX][iosignal::KEY_MAX + 1];
-  size_t n = iosignal::channelKeys(state, keys, iosignal::CHANNELS_MAX);
-  for (size_t i = 0; i < n; i++)
-    if (iosignal::stateValue(state, keys[i], value, sizeof(value)) && strcmp(value, "1") == 0) return true;
-  return false;
+  return iosignal::anyOn(state);
 }
 
 // The controller's own state: target=?k3vd;link=1;on=1;b1=s1 (link: the target's state is known).

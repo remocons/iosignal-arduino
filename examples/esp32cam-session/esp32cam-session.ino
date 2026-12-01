@@ -7,7 +7,7 @@
 // Board settings over USB on https://arduino.iosignal.net/wifi/: Wi-Fi, server, device key, and
 //   name (the device name and app tab, "name:category"), e2e_key (secret, never shown again, required),
 //   interval (ms between pictures).
-// Commands on <cid>@: on, off, toggle, interval=<ms>. State: on=1;interval=1000;session=0
+// Commands on <cid>@: on, off, toggle, interval=<ms>. Sending starts off at every boot. State: on=0;interval=1000;session=0
 #include "esp_camera.h"
 #include <IOSignal.h>
 #include <IOSignalConfig.h>
@@ -41,7 +41,7 @@ const unsigned long HELLO_GAP_MS = 100;             // at most one signed hello 
 // holder is gone (browser closed, network lost): the session ends and any card may take it.
 const unsigned long HOLDER_SILENT_MS = 40000;
 
-bool sending = true;      // on/off from the app; every boot starts sending
+bool sending = false;     // on/off from the app; every boot starts with sending off
 bool cameraReady = false;
 unsigned long cameraTriedAt = 0;
 const unsigned long CAMERA_RETRY_MS = 10000;  // a camera that did not start is tried again this often

@@ -41,7 +41,7 @@
 byte mac[]{0xDE, 0xAD, 0x1E, 0xEF, 0xFE, 0x50};
 EthernetClient client;
 IOSignal io;
-const char *deviceName = "Uno-IR:HOME";  // $name "name:category" (device rules v2)
+const char *deviceName = "Uno-IR:home";  // $name "name:category" (device rules v2)
 const char *deviceUi = "t=light.1";      // $ui: the official type
 
 void publishState() { io.signal("@$state", digitalRead(5) ? "on=1" : "on=0"); }

@@ -3,7 +3,7 @@
 // end to end (signal_e2e) and the card needs the same key; without one they are plain JPEG.
 // Board settings over USB on https://arduino.iosignal.net/wifi/: Wi-Fi, server, device key, and
 //   name (the device name and app tab, "name:category"), e2e_key (secret, never shown again), interval (ms between pictures).
-// Commands on <cid>@: on, off, toggle, interval=<ms>. State: on=1;interval=1000
+// Commands on <cid>@: on, off, toggle, interval=<ms>. Sending starts off at every boot. State: on=0;interval=1000
 #include "esp_camera.h"
 #include <IOSignal.h>
 #include <IOSignalConfig.h>
@@ -25,7 +25,7 @@ IOSignalSetting e2eKey(config, "e2e_key", "E2E key (empty: plain)", "", IOSignal
 // Milliseconds between pictures. The app's interval command changes it too and the board keeps it.
 IOSignalSetting interval(config, "interval", "Interval ms (100-60000)", "1000", IOSignalSetting::INT, IOSignalSetting::REMOTE);
 
-bool sending = true;      // on/off from the app; every boot starts sending
+bool sending = false;     // on/off from the app; every boot starts with sending off
 bool cameraReady = false;
 unsigned long lastShot = 0;
 

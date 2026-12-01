@@ -3,18 +3,21 @@
 //
 //   ?k3vd:r1      toggle key r1 of device ?k3vd (from its last $state)
 //   ?k3vd:r2=1    set r2 to 1
-//   ?k3vd:all     all channels off when any is on, else all on
-//   ?k3vd:all=0   all channels to 0
+//   ?k3vd:all     all channels off when any is on, else all on (no channels but "on": on/off)
+//   ?k3vd:all=0   all channels to 0 (no channels but "on": off)
 //   lamp1:toggle  any other word is sent as it is (light.1: on, off, toggle)
 //   #lab:s2       a group channel: the shared #lab$state is rewritten (groups take no commands)
 //   r1            without "target:", the controller's target setting
 //   (empty)       the default for this button (defaultAction)
 //
-// Channel keys are a lowercase name and a number (r1, s2, led1) with the value 0 or 1, in the order
-// the target's $state lists them. A device gets one command: "r1=0", or "all=1" for all (a device
-// with channel keys takes all=0 and all=1 by the device rules, and answers with one state). A group
-// gets its whole state with the keys changed. Toggles need the target's state: until it is known,
-// nothing is sent.
+// Channel keys are named by the device rules: a relay r1, r2, ... or a switch s1, s2, ... (one or two
+// digits) with the value 0 or 1, in the order the target's $state lists them (since 2026-11-29; before,
+// any lowercase name and number such as led1, which also caught iris's brightness b1=1 and hue h1=0).
+// A device gets one command: "r1=0", or "all=1" for all (a device with channel keys takes all=0 and
+// all=1 by the device rules, and answers with one state). A target without channel keys but with an
+// "on" key (a light, a fan) gets "on" or "off" for all instead. A group gets its whole state with the
+// keys changed. Toggles need the target's state: until it is known, nothing is sent.
+// A single word such as "led1" is still a toggle of that key: only all and the defaults use channels.
 #ifndef IOSignalBinding_h
 #define IOSignalBinding_h
 
@@ -78,13 +81,20 @@ inline bool isWordChar(char c, bool first) {
   return !first && ((c >= '0' && c <= '9') || c == '-');
 }
 
-// r1, s2, led10: lowercase letters then digits.
-inline bool isChannelKey(const char* s, size_t n) {
+// A key a single-word setting toggles: lowercase letters then digits (r1, s2, led10).
+inline bool isToggleKey(const char* s, size_t n) {
   size_t i = 0;
   while (i < n && s[i] >= 'a' && s[i] <= 'z') i++;
   if (i == 0 || i == n) return false;
   for (; i < n; i++) if (s[i] < '0' || s[i] > '9') return false;
   return n <= KEY_MAX;
+}
+
+// A channel key of the device rules (all=0 and all=1 change it): r or s and one or two digits (r1, s8, r12).
+inline bool isChannelKey(const char* s, size_t n) {
+  if (n < 2 || n > 3 || (s[0] != 'r' && s[0] != 's')) return false;
+  for (size_t i = 1; i < n; i++) if (s[i] < '0' || s[i] > '9') return false;
+  return true;
 }
 
 inline bool validKey(const char* s, size_t n) {
@@ -129,7 +139,7 @@ inline bool parseAction(const char* text, Action* out) {
     a.kind = (kn == 3 && memcmp(act, "all", 3) == 0) ? ACTION_ALL_SET : ACTION_SET;
   } else if (an == 3 && memcmp(act, "all", 3) == 0) {
     a.kind = ACTION_ALL_TOGGLE;
-  } else if (isChannelKey(act, an)) {
+  } else if (isToggleKey(act, an)) {
     memcpy(a.key, act, an); a.key[an] = 0;
     a.kind = ACTION_TOGGLE;
   } else {
@@ -182,15 +192,46 @@ inline size_t channelKeys(const char* state, char keys[][KEY_MAX + 1], size_t ma
   return count;
 }
 
+// Whether a state has the key "on" with the value 0 or 1 (a light or a fan: no channels, one switch).
+inline bool hasOnKey(const char* state, bool* on = nullptr) {
+  char v[4];
+  if (!state || !stateValue(state, "on", v, sizeof(v)) || (strcmp(v, "0") != 0 && strcmp(v, "1") != 0)) return false;
+  if (on) *on = v[0] == '1';
+  return true;
+}
+
+// Whether a target is on: any channel key is 1, or without channels its "on" key is 1.
+inline bool anyOn(const char* state) {
+  if (!state) return false;
+  char keys[CHANNELS_MAX][KEY_MAX + 1];
+  size_t n = channelKeys(state, keys, CHANNELS_MAX);
+  char v[2];
+  for (size_t i = 0; i < n; i++) if (stateValue(state, keys[i], v, sizeof(v)) && v[0] == '1') return true;
+  bool on = false;
+  return n == 0 && hasOnKey(state, &on) && on;
+}
+
 // A button with no setting: with as many buttons as channels or more, button i is channel i and a
 // button past the channels is "all"; a single button is "all"; two buttons are "all=1" and "all=0";
-// otherwise button i is channel i. Needs the target's state for its keys; false while it is unknown.
+// otherwise button i is channel i. A target without channels but with "on" (a light, a fan): one button
+// toggles it, two are on and off, more all toggle it. Needs the target's state for its keys; false while
+// it is unknown.
 inline bool defaultAction(uint8_t button, uint8_t buttons, const char* state, Action* out) {
   *out = Action();
   if (!state || !buttons || button >= buttons) return false;
   char keys[CHANNELS_MAX][KEY_MAX + 1];
   size_t m = channelKeys(state, keys, CHANNELS_MAX);
-  if (m == 0) return false;
+  if (m == 0) {
+    if (!hasOnKey(state)) return false;
+    if (buttons == 2) {
+      out->kind = ACTION_ALL_SET;
+      strcpy(out->key, "all");
+      strcpy(out->value, button == 0 ? "1" : "0");
+    } else {
+      out->kind = ACTION_ALL_TOGGLE;
+    }
+    return true;
+  }
   if (buttons == 1) { out->kind = ACTION_ALL_TOGGLE; return true; }
   if (buttons == 2 && m > 2) {
     out->kind = ACTION_ALL_SET;
@@ -241,31 +282,37 @@ inline size_t plan(const Action& a, const char* target, const char* state, Messa
     strcpy(values[0], strcmp(v, "1") == 0 ? "0" : "1");
     n = 1;
   } else {  // all, all=value
-    // all=value needs no state on a device: it takes all=N itself.
-    if (!group && a.kind == ACTION_ALL_SET) {
+    // No channel keys but "on" (a light, a fan): all is that switch. A device gets on or off.
+    bool on = false;
+    if (state && channelKeys(state, keys, CHANNELS_MAX) == 0 && hasOnKey(state, &on)) {
+      const char* to = a.kind == ACTION_ALL_TOGGLE ? (on ? "0" : "1") : a.value;
+      if (strcmp(to, "0") != 0 && strcmp(to, "1") != 0) return 0;
+      if (!group) {
+        command(0, to[0] == '1' ? "on" : "off");
+        return 1;
+      }
+      strcpy(keys[0], "on");
+      strcpy(values[0], to);
+      n = 1;
+    } else if (!group && a.kind == ACTION_ALL_SET) {
+      // all=value needs no state on a device: it takes all=N itself.
       char text[KEY_MAX + VALUE_MAX + 2];
       snprintf(text, sizeof(text), "all=%s", a.value);
       command(0, text);
       return 1;
-    }
-    if (!state) return 0;
-    n = channelKeys(state, keys, CHANNELS_MAX);
-    if (n == 0) return 0;
-    const char* to = a.value;
-    if (a.kind == ACTION_ALL_TOGGLE) {
-      bool anyOn = false;
-      for (size_t i = 0; i < n; i++) {
-        char v[2];
-        if (stateValue(state, keys[i], v, sizeof(v)) && v[0] == '1') anyOn = true;
+    } else {
+      if (!state) return 0;
+      n = channelKeys(state, keys, CHANNELS_MAX);
+      if (n == 0) return 0;
+      const char* to = a.value;
+      if (a.kind == ACTION_ALL_TOGGLE) to = anyOn(state) ? "0" : "1";
+      for (size_t i = 0; i < n; i++) strcpy(values[i], to);
+      if (!group) {
+        char text[8];
+        snprintf(text, sizeof(text), "all=%s", to);
+        command(0, text);
+        return 1;
       }
-      to = anyOn ? "0" : "1";
-    }
-    for (size_t i = 0; i < n; i++) strcpy(values[i], to);
-    if (!group) {
-      char text[8];
-      snprintf(text, sizeof(text), "all=%s", to);
-      command(0, text);
-      return 1;
     }
   }
   if (!group) {

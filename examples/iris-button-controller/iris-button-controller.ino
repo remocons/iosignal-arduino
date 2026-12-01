@@ -1,6 +1,7 @@
 // iris ESP32-C3 as a controller for another device (a 4-channel relay board, a switch, a light...).
 // Its two buttons do what the board settings b1 and b2 say (IOSignalButtons.h):
-//   empty  the default: all on and all off for 3 or more channels, channel 1 and 2 for a 2-channel target
+//   empty  the default: all on and all off for 3 or more channels, channel 1 and 2 for a 2-channel target,
+//          on and off for a light or a fan (no channel keys r1, s1...)
 //   "r1"   toggle relay 1    "r2=1"  relay 2 on    "all"  all off when any is on, else all on
 //   "lamp1:toggle"  another device    "#lab:s2"  a group channel
 // The target is the board setting target (a CID). Set them over USB on https://arduino.iosignal.net/wifi/,

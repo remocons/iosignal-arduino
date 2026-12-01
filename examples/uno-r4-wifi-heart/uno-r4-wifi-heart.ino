@@ -30,7 +30,7 @@ Bounce2::Button aBtn = Bounce2::Button();
 ArduinoLEDMatrix matrix;
 WiFiClient client;
 IOSignal io;
-const char *deviceName = "UnoR4-WiFi:HOME";  // $name "name:category" (device rules v2)
+const char *deviceName = "UnoR4-WiFi:home";  // $name "name:category" (device rules v2)
 const char *deviceUi = "t=light.1";      // $ui: the official type
 
 void publishState() { io.signal("@$state", digitalRead(LED_BUILTIN) ? "on=1" : "on=0"); }
