@@ -66,11 +66,10 @@ void setup()
   io.begin(&client, "io.iosignal.net", 55488 );
   io.onReady(&onReady);
   io.onMessage(&onMessage);
-  // io.auth("ID_KEY"); // Optional: use your own device key ("id.key"). The sketch still fits an Uno with it.
+  // io.auth("ID_KEY"); // Optional: use your own device key ("id.key"). With it the sketch uses 83% of an Uno.
 }
 
-// LED and relay together, then the new state to the app. One function: an Uno with a device key
-// (io.auth) has almost no flash left.
+// LED and relay together, then the new state to the app.
 void setDevice(bool on)
 {
   digitalWrite(5, on);
