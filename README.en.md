@@ -149,6 +149,14 @@ Boho, which handles login and encryption, is in `src/Boho.cpp` and `src/BohoAsco
 
 ## Changes by version
 
+### 10.4.1
+
+- **Button controllers pick channels by name** (`IOSignalBinding.h`). `all` and the default buttons change only the channels of the device rules: relays `r1`, `r2`, … and switches `s1`, `s2`, … (`r` or `s` and one or two digits). Before, every lowercase-name-and-number key holding 0 or 1 counted, so an iris target's brightness `b1=1` and hue `h1=0` were taken as channels. A button set to one key such as `led1` still toggles that key.
+- **Lights and fans work from a button too.** For a target without channels but with an `on` key, `all` sends `on` or `off`; the default is a toggle for one button, on and off for two. `iosignal::anyOn()` tells whether a target is on.
+- **The ESP32-CAM examples start with sending off at every boot** (`esp32cam`, `esp32cam-session`). After a reboot, such as a brownout reset, pictures no longer start on their own; turn sending on with the app's switch.
+- The Uno examples use the category `home` in lowercase (`Uno-IR:home`, `Uno-Btn:home`, `UnoR4-WiFi:home`), and their notes give the Uno sizes of 10.4.0 (`uno-ethernet-ir` 82 %, `uno-ethernet-button` 83 %).
+- The communication code is the same as 10.4.0.
+
 ### 10.4.0
 
 - **Only a PONG answers a PING.** Before, anything received from the server counted as the answer. On weak Wi-Fi commands could keep arriving while the board's `$state` replies were stuck, and the board did not notice.
