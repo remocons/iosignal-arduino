@@ -107,22 +107,26 @@ CRGB hueColor(uint16_t h) {
   }
 }
 
-// Shows the LEDs and reports on=1;h=30;b=50;h1=30;b1=50;h2=...
-// h is the shared hue of all four LEDs, left out when they differ.
-// b is the brightest LED, so the all-brightness slider never reads 0 while a LED is on.
+// Shows the LEDs and reports the state in the compact form of iris.2 (rev 4): a LED key the app does not get
+// reads as h or b. All four alike: on=1;h=30;b=50. Hues alike, levels not: on=1;h=30;b=80;b1=80;b2=0;b3=50;b4=50.
+// h is left out when the hues differ (each hN is sent); b is the brightest LED, so the all-brightness slider
+// never reads 0 while a LED is on, and each bN is sent when the levels differ.
 void publishState() {
   for (uint8_t i = 0; i < 4; i++) {
     leds[i] = hueColor(hue[i]);
     leds[i].nscale8_video(level[i] * 255 / 100);
   }
   FastLED.show();
+  const bool sameHue = hue[0] == hue[1] && hue[0] == hue[2] && hue[0] == hue[3];
+  const bool sameLevel = level[0] == level[1] && level[0] == level[2] && level[0] == level[3];
   char text[96];
   int n = snprintf(text, sizeof(text), "on=%u", anyOn());
-  if (hue[0] == hue[1] && hue[0] == hue[2] && hue[0] == hue[3])
-    n += snprintf(text + n, sizeof(text) - n, ";h=%u", hue[0]);
+  if (sameHue) n += snprintf(text + n, sizeof(text) - n, ";h=%u", hue[0]);
   n += snprintf(text + n, sizeof(text) - n, ";b=%u", max(max(level[0], level[1]), max(level[2], level[3])));
-  for (uint8_t i = 0; i < 4; i++)
-    n += snprintf(text + n, sizeof(text) - n, ";h%u=%u;b%u=%u", i + 1, hue[i], i + 1, level[i]);
+  for (uint8_t i = 0; i < 4; i++) {
+    if (!sameHue) n += snprintf(text + n, sizeof(text) - n, ";h%u=%u", i + 1, hue[i]);
+    if (!sameLevel) n += snprintf(text + n, sizeof(text) - n, ";b%u=%u", i + 1, level[i]);
+  }
   io.signal("@$state", text);
   logLine("STATE ", text);
 }
