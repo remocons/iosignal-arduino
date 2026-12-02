@@ -36,7 +36,6 @@ void connectNetwork() {
   config.begin(Serial, "Iris RGB", WIFI_SSID, WIFI_PASS);
   config.setServer("io.iosignal.net", 55488);
   config.printServer();
-  WiFi.setTxPower(WIFI_POWER_8_5dBm); // Small ESP32-C3 boards drop sent packets at full power (antenna).
   WiFi.setSleep(false); // Power save delays incoming signals by 100-800 ms.
   io.setRxBuffer(256);
   io.onReady(onReady);

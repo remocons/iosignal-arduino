@@ -107,7 +107,6 @@ void setup() {
   nameSetting.onChange([](const char*) { if (io.state == IO_READY) sendInfo(); });
   config.setServer("io.iosignal.net", 55488);
   config.printServer();
-  WiFi.setTxPower(WIFI_POWER_8_5dBm);  // Small ESP32-C3 boards drop sent packets at full power (antenna).
   WiFi.setSleep(false);                // Power save delays incoming signals by 100-800 ms.
 
   buttons.onLog([](const char* line) { logLine(line); });

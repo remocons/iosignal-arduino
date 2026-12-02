@@ -47,7 +47,6 @@ void connectNetwork() {
   config.setKey(SECRET_ID_KEY); // optional key (id.key) from _secrets.h; one set over USB wins
 #endif
   config.printServer();
-  WiFi.setTxPower(WIFI_POWER_8_5dBm); // Small ESP32-C3 boards drop sent packets at full power (antenna).
   WiFi.setSleep(false); // Power save delays incoming signals by 100-800 ms.
   io.setRxBuffer(256);
   io.onReady(onReady);
