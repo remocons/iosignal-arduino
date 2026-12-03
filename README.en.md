@@ -169,7 +169,7 @@ Boho, which handles login and encryption, is in `src/Boho.cpp` and `src/BohoAsco
 
 - The library code is the same as 10.0.1; only examples changed.
 - **`esp01-button-controller` uses one button on GPIO2.** Serial (TX, RX) stays on, so the board settings page answers at any time without a setup mode. The LED is no longer used.
-- **New example `esp01-worynim-button`:** one GPIO3 button (SW IO3) on a USB-C ESP-01 carrier board controls another device. No other pin is used.
+- **New example `esp01-worynim-button`:** one GPIO3 button (SW IO3) on the ESP01 worynim button board (USB-C) controls another device. No other pin is used.
 - `esp01-relay-button` announces the 1-channel relay type `relay1.1` (r1), toggles with a GPIO2 button and keeps serial on.
 - `esp8266-relay4ch`: the IO5 button toggles all relays.
 - `esp32cam-session`: `cam=0/1` in `$state`, the camera is retried every 10 s when it did not start, keep (15 s) and release notices for the session holder, and a silent holder loses the session after 40 s.

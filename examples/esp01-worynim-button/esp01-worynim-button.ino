@@ -1,7 +1,7 @@
 /*
- *  IOSignal device example: ESP-01 one button on the worynim carrier board
+ *  IOSignal device example: one button on the ESP01 worynim button board
  *
- *  A carrier board for the ESP-01 with USB-C (USB serial), a button "SW IO3" and OLED, NEO and G4 pins.
+ *  A board for the ESP-01 with USB-C (USB serial), a button "SW IO3" and OLED, NEO and G4 pins.
  *  This sketch uses the button on GPIO3 (RX) only, and no other pin, to control another device by its
  *  CID: a 4-channel relay board (esp8266-relay4ch), an ESP-01 relay (esp01-relay-button), an iris board
  *  (iris-basic), a Remocon8266 board, a light or a group channel.
@@ -19,7 +19,7 @@
  *  (the board keeps them); the page can also set another IOSignal server and a device key.
  *  Do not press the button in setup mode: it would pull the USB serial chip's TX line low.
  *
- *  [kr] ESP-01 캐리어 보드(worynim, USB-C, 버튼 SW IO3)의 GPIO3 버튼 하나로 다른 장치를 제어합니다.
+ *  [kr] ESP01 worynim 버튼 보드(USB-C, 버튼 SW IO3)의 GPIO3 버튼 하나로 다른 장치를 제어합니다.
  *       다른 핀은 쓰지 않습니다. 대상과 버튼 동작은 보드 설정(target, b1)입니다.
  *       Wi-Fi가 없거나 켠 뒤 3초 안에 버튼을 누르고 있으면 설정 모드(시리얼 켜짐, 버튼 꺼짐)로 시작합니다.
  *

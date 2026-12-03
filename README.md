@@ -169,7 +169,7 @@ void loop() {
 
 - 라이브러리 코드는 10.0.1과 같고 예제만 바뀌었습니다.
 - **`esp01-button-controller`가 GPIO2 버튼 하나를 씁니다.** 시리얼(TX·RX)이 늘 켜져 있어 설정 모드 없이 보드 설정 페이지가 언제든 응답합니다. LED는 쓰지 않습니다.
-- **새 예제 `esp01-worynim-button`:** USB-C ESP-01 캐리어 보드의 GPIO3 버튼(SW IO3) 하나로 다른 장치를 제어합니다. 다른 핀은 쓰지 않습니다.
+- **새 예제 `esp01-worynim-button`:** ESP01 worynim 버튼 보드(USB-C)의 GPIO3 버튼(SW IO3) 하나로 다른 장치를 제어합니다. 다른 핀은 쓰지 않습니다.
 - `esp01-relay-button`은 1채널 릴레이 타입 `relay1.1`(r1)로 알리고, GPIO2 버튼으로 토글하며 시리얼을 늘 켜 둡니다.
 - `esp8266-relay4ch`: IO5 버튼이 모든 릴레이를 토글합니다.
 - `esp32cam-session`: `$state`에 `cam=0/1`, 카메라가 시작하지 않으면 10초마다 다시 시도, 세션 보유 유지(15초)·해제 알림, 응답 없는 보유자는 40초 뒤 세션을 잃습니다.
