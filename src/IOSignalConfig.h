@@ -35,7 +35,7 @@
 #include "IOSignalImprov.h"
 #include "IOSignalSettings.h"
 
-#define IOSIGNAL_VERSION "10.17.0"
+#define IOSIGNAL_VERSION "10.18.0"
 
 class IOSignalConfig;
 
