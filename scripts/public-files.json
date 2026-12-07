@@ -74,6 +74,7 @@
     "examples/uno_r4_wifi_channel_txrx/README.md",
     "examples/wifi-simple/README.md",
     "examples/wifi-simple/wifi-simple.ino",
+    "src/IOSignalDevice.h",
     "src/IOSignalUi.h",
     "src/IOSignalBinding.h",
     "src/IOSignalButtons.h"

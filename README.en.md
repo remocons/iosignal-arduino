@@ -112,6 +112,7 @@ Parts, wiring, steps, browser firmware install and board settings for each examp
 
 Web apps such as [remocon.kr](https://remocon.kr/) find the device examples and show each as a card. The rules for announcing the name (`$name`), screen (`$ui`) and state (`$state`) are in [Building a device (app.iosignal.net compatible)](https://docs.iosignal.net/en/docs/arduino/iosignal-device). The examples share these helper headers:
 
+- `IOSignalDevice.h`: the connect sequence, search reply, state and momentary events of a device that apps find and control (every board, 10.17.0).
 - `IOSignalUi.h`: builds and reads `$name` (`name:category`) and `$ui` (`formatName()`, `formatNameSetting()`, `nameOf()`, `categoryOf()`, `isExtendedUi()`).
 - `IOSignalBinding.h`, `IOSignalButtons.h`: what each controller button does comes from board settings (`b1` to `b7`); the controller subscribes to the target's state and toggles it (ESP32, ESP8266).
 
@@ -148,6 +149,21 @@ For example guides and firmware install, use [arduino.iosignal.net](https://ardu
 Boho, which handles login and encryption, is in `src/Boho.cpp` and `src/BohoAscon.cpp`. It uses the standard **Ascon** (NIST SP 800-232) with the same format as the JavaScript [boho](https://github.com/remocons/boho) 3.x. The separate Boho library (boho-arduino) is not needed; do not also include it as `<Boho.h>` in a sketch (both define a `Boho` class).
 
 ## Changes by version
+
+### 10.17.0
+
+Every new feature is optional: a sketch that does not call it connects as with 10.4.1. The `setCaps()` features are on only when the server agrees (IOSignal JavaScript 10.17.0 or later); with an older server they stay off and everything else works.
+
+- **Device helper `IOSignalDevice.h`:** the connect sequence, the `#search` reply, the state question `?` and the check of received values. The device and group examples use it.
+- **Momentary events:** put `e=1` into `$ui` and call `device.event("press", "b1")` to send `press=b1;n=0` on `<cid>@event`. The number goes up with every event, so two presses of one button are told apart. Read them with `iosignal::parseEvent()`.
+- **Delivery results:** after `io.setCaps(IOSignal::CAP_SIGNAL_RESULT)`, `io.deliver(tag, data)` sends and `io.onResult()` gets the server's answer (for example `SIGNAL_NO_TARGET` when that CID is not online).
+- **The sender's CID:** with `CAP_SENDER`, `io.from` holds the sender's CID while a direct message is handled.
+- **Keeping an anonymous CID:** with `CAP_RESUME`, on a server that supports it, an anonymous board has the same CID after a reconnect (`io.resumed`). The key is kept in RAM only, so a restarted board gets a new CID. `iris-rgb` uses it.
+- **Skipped messages:** with `CAP_RX_SKIP_NOTICE`, `onError(IO_ERR_RX_SKIPPED)` and `io.rxSkippedSize` report a message the server did not send because it is larger than the RX buffer.
+- **`signal()`, `signal2()` and `signal_e2e()` return `bool`:** true when the message was handed to the connection, false when it was dropped (not connected, too long). True does not mean that anyone received it.
+- **Button controllers (`IOSignalButtons.h`):** `onPress()` runs when a button is pressed, and `onDeliver()` sends the commands with `deliver()`.
+- `esp01-relay-button` also takes `on`, `off` and `toggle`: a device with one channel answers to the same commands as a light.
+- `iris-rgb` sends a short state (`on=1;h=30;b=50`) when its four LEDs match. The iris examples use the chip's default Wi-Fi send power.
 
 ### 10.4.1
 

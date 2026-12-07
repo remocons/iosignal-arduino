@@ -112,6 +112,7 @@ void loop() {
 
 장치 예제는 [remocon.kr](https://remocon.kr/) 같은 웹앱이 찾아 카드로 보여 주고 제어합니다. 이름(`$name`), 화면(`$ui`), 상태(`$state`)를 알리는 규칙은 [장치 만들기 (app.iosignal.net 호환)](https://docs.iosignal.net/docs/arduino/iosignal-device)에 있습니다. 예제들이 함께 쓰는 도우미 헤더는 다음과 같습니다.
 
+- `IOSignalDevice.h`: 앱이 찾고 제어하는 장치의 접속 순서, 검색 응답, 상태 보내기, 순간 사건(모든 보드, 10.17.0).
 - `IOSignalUi.h`: `$name`(`이름:분류`)과 `$ui` 만들기·읽기(`formatName()`, `formatNameSetting()`, `nameOf()`, `categoryOf()`, `isExtendedUi()`).
 - `IOSignalBinding.h`, `IOSignalButtons.h`: 제어기 버튼마다 할 일을 보드 설정(`b1`~`b7`)으로 정하고, 대상 장치의 상태를 구독해 토글합니다(ESP32·ESP8266).
 
@@ -148,6 +149,21 @@ void loop() {
 로그인과 암호화를 하는 Boho가 `src/Boho.cpp`, `src/BohoAscon.cpp`에 들어 있습니다. 표준 **Ascon**(NIST SP 800-232)을 쓰며, JavaScript [boho](https://github.com/remocons/boho) 3.x와 같은 형식입니다. 별도 Boho 라이브러리(boho-arduino)는 설치하지 않아도 되고, 스케치에서 `<Boho.h>`로 함께 include하지 마세요(두 라이브러리가 같은 `Boho` 클래스를 정의합니다).
 
 ## 버전별 변경 사항
+
+### 10.17.0
+
+새 기능은 모두 선택입니다. 부르지 않는 스케치는 10.4.1과 같은 방식으로 접속합니다. `setCaps()` 기능은 IOSignal JavaScript 10.17.0 이상의 서버가 동의할 때만 켜지고, 예전 서버에서는 꺼진 채 나머지가 그대로 동작합니다.
+
+- **장치 도우미 `IOSignalDevice.h`:** 접속 순서, `#search` 응답, 상태 묻기 `?`, 수신 값 검사를 대신합니다. 장치와 그룹 예제가 이 도우미를 씁니다.
+- **순간 사건:** `$ui`에 `e=1`을 넣고 `device.event("press", "b1")`을 부르면 `<cid>@event`로 `press=b1;n=0`을 보냅니다. 번호가 하나씩 올라가 같은 버튼을 두 번 눌러도 구별됩니다. 읽을 때는 `iosignal::parseEvent()`.
+- **전달 결과:** `io.setCaps(IOSignal::CAP_SIGNAL_RESULT)` 뒤 `io.deliver(tag, data)`로 보내면 `io.onResult()`가 서버의 답을 받습니다(예: 그 CID가 접속해 있지 않으면 `SIGNAL_NO_TARGET`).
+- **보낸 쪽 CID:** `CAP_SENDER`를 켜면 직접 메시지를 받는 동안 `io.from`에 보낸 쪽의 CID가 있습니다.
+- **익명 CID 이어받기:** `CAP_RESUME`을 켜면 서버가 지원할 때 다시 접속해도 익명 CID가 그대로입니다(`io.resumed`). 키는 RAM에만 두므로 보드를 다시 시작하면 새 CID를 받습니다. `iris-rgb`가 씁니다.
+- **못 받은 메시지 알림:** `CAP_RX_SKIP_NOTICE`를 켜면 수신 버퍼보다 커서 서버가 보내지 않은 메시지를 `onError(IO_ERR_RX_SKIPPED)`와 `io.rxSkippedSize`로 압니다.
+- **`signal()`, `signal2()`, `signal_e2e()`가 `bool`을 돌려줍니다.** 연결에 넘겼으면 true, 접속 전이거나 너무 길어 버렸으면 false입니다. 상대가 받았다는 뜻은 아닙니다.
+- **버튼 제어기(`IOSignalButtons.h`):** 버튼을 누를 때 부르는 `onPress()`, 명령을 `deliver()`로 보내는 `onDeliver()`를 더했습니다.
+- `esp01-relay-button`은 `on`, `off`, `toggle`도 받습니다. 채널이 하나인 장치는 전등과 같은 명령으로 다룰 수 있습니다.
+- `iris-rgb`는 네 LED가 같으면 짧은 상태(`on=1;h=30;b=50`)를 보냅니다. iris 예제의 Wi-Fi 송신 출력은 칩 기본값입니다.
 
 ### 10.4.1
 
