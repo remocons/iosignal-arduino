@@ -36,15 +36,17 @@
 #include <Ethernet.h>
 #include <string.h>
 #include <IOSignal.h>
+// The state is "on=0" or "on=1": keep 8 bytes of it instead of the helper's 48 (RAM is short on an Uno).
+#define IOSIGNAL_DEVICE_STATE_MAX 8
+#include <IOSignalDevice.h>
 
 // If you have multiple devices, you'll need to change the MAC address.
 byte mac[]{0xDE, 0xAD, 0x1E, 0xEF, 0xFE, 0x50};
 EthernetClient client;
 IOSignal io;
-const char *deviceName = "Uno-IR:home";  // $name "name:category" (device rules v2)
-const char *deviceUi = "t=light.1";      // $ui: the official type
+IOSignalDevice device(io);  // the connect sequence, the search reply, "?" and the text check
 
-void publishState() { io.signal("@$state", digitalRead(5) ? "on=1" : "on=0"); }
+void publishState() { device.state(digitalRead(5) ? "on=1" : "on=0"); }
 
 void setup()
 {
@@ -62,11 +64,13 @@ void setup()
   Serial.print(F("IP:"));
   Serial.println(Ethernet.localIP());
 
+  device.begin("Uno-IR:home", "t=light.1");  // $name "name:category" and $ui: the official type
+  device.setState("on=0");
   io.setRxBuffer(80);
   io.begin(&client, "io.iosignal.net", 55488 );
   io.onReady(&onReady);
   io.onMessage(&onMessage);
-  // io.auth("ID_KEY"); // Optional: use your own device key ("id.key"). With it the sketch uses 83% of an Uno.
+  // io.auth("ID_KEY"); // Optional: use your own device key ("id.key").
 }
 
 // LED and relay together, then the new state to the app.
@@ -122,33 +126,21 @@ void onReady()
 {
   Serial.print(F("onReady cid: "));
   Serial.println(io.cid);
-  io.subscribe("#search");
-  io.signal("@$name", deviceName);
-  io.signal("@$ui", deviceUi);
-  publishState();
-  io.signal("#notify", io.cid);
+  device.onReady(); // subscribe "#search", $name, $ui, $state, "#notify"
 }
 
 void onMessage(char *tag, uint8_t payloadType, uint8_t *payload, size_t payloadSize)
 {
-  if (strcmp(tag, "#search") == 0)
-  {
-    io.signal("#notify", io.cid);
-  }
-
-  // Ignore non-text or unterminated payloads before using string APIs.
-  if (payloadType != IOSignal::PAYLOAD_TYPE::TEXT || !payload ||
-      !payloadSize || !memchr(payload, 0, payloadSize)) return;
+  // "#search" and "?" are answered in command(); it returns only a command for this device.
+  const char *command = device.command(tag, payloadType, payload, payloadSize);
+  if (!command) return;
 
   Serial.print(tag);
   Serial.print(' ');
-  Serial.println((char *)payload);
+  Serial.println(command);
 
-  if (strcmp(tag, "@") == 0)
-  {
-    if (strcmp((char *)payload, "on") == 0) setDevice(true);
-    else if (strcmp((char *)payload, "off") == 0) setDevice(false);
-    else if (strcmp((char *)payload, "toggle") == 0) setDevice(!digitalRead(5));
-    else publishState(); // Unknown commands still get a reply.
-  }
+  if (strcmp(command, "on") == 0) setDevice(true);
+  else if (strcmp(command, "off") == 0) setDevice(false);
+  else if (strcmp(command, "toggle") == 0) setDevice(!digitalRead(5));
+  else publishState(); // Unknown commands still get a reply.
 }

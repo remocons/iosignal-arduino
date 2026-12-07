@@ -7,8 +7,8 @@
 #include <IOSignal.h>
 #include <IOSignalConfig.h>
 #include <Bounce2.h>
+#include <IOSignalDevice.h> // iosignal::textPayload() and nameIs(); this board is a controller, not a device
 #include <string.h>
-#include <IOSignalUi.h>
 // USB serial blocks when the cable is in but no monitor reads it.
 // Skip a log line when it does not fit, so buttons and commands stay responsive.
 void logLine(const char* a, const char* b) {
@@ -90,8 +90,8 @@ bool cidOf(const char* tag, const char* topic, char* cid) {
   return true;
 }
 void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
-  if (type != IOSignal::TEXT || !payload || !size || !memchr(payload, 0, size)) return;
-  const char* text = (const char*)payload;
+  const char* text = iosignal::textPayload(type, payload, size); // NUL-terminated TEXT only
+  if (!text) return;
   char cid[MAX_CID_LEN + 1], sub[MAX_CID_LEN + 8];
   if (strcmp(tag, "#notify") == 0) {
     // Ask every new device for its name until the target is found.

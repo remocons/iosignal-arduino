@@ -8,9 +8,10 @@
 */
 #include <IOSignal.h>
 #include <IOSignalConfig.h>
+#include <IOSignalDevice.h>
+#include <IOSignalBinding.h>
 #include <string.h>
 #include <stdio.h>
-#include <IOSignalUi.h>
 
 const char* WIFI_SSID = "WIFI_SSID";
 const char* WIFI_PASS = "WIFI_PASS";
@@ -21,47 +22,39 @@ const uint8_t LED_PIN = 4;
 // Keep the channel identical on the two boards. The web app finds the group through #search
 // and rewrites the shared state; each board reads its own key (s1 on the first, s2 on the second).
 #define GROUP_CHANNEL "#lab"
-const char* GROUP_NAME_TAG = GROUP_CHANNEL "$name";
-const char* GROUP_UI_TAG = GROUP_CHANNEL "$ui";
-const char* GROUP_STATE_TAG = GROUP_CHANNEL "$state";
 
 WiFiClient client;
 IOSignal io;
 IOSignalConfig config;
+// The group's connect sequence (subscribe "#search" and "#lab$state", "#lab$name", "#lab$ui", "#notify"),
+// the search reply and the text check.
+IOSignalDevice device(io);
 // $name, the device name and its app tab ("name:category"): board setting 'name'. Empty uses the sketch's
 // default; without ':' there is no category (미분류). A change is sent at once.
 IOSignalSetting nameSetting(config, "name", "Name & category (name:category)", "ESP32 LEDs:HOME");
-void sendInfo() {
-  // Both members send the same $name and $ui; a group's $ui is the extended form (t=…), device rules v2.
-  char name[64];
-  iosignal::formatNameSetting(name, sizeof(name), nameSetting.value(), "ESP32 LEDs");
-  io.signal(GROUP_NAME_TAG, name);
-  io.signal(GROUP_UI_TAG, "t=switch2.1");
-}
+// Both members send the same $name and $ui; a group's $ui is the extended form (t=…), device rules v2.
+// $name "name:category" from the board setting 'name'. The helper keeps the pointer.
+char nameText[iosignal::NAME_BYTES + 1];
+void makeName() { iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "ESP32 LEDs"); }
 // Which key of the shared state this board follows: 0 -> s1, 1 -> s2. Set it over USB.
 IOSignalSetting outputIndex(config, "index", "Output (0: s1, 1: s2)", "0", IOSignalSetting::INT);
-char stateKey[4] = "s1=";
+char stateKey[3] = "s1";
 bool ledOn = false;
 
 void onReady() {
   Serial.print("READY CID: "); Serial.println(io.cid);
-  io.subscribe("#search");
-  io.subscribe(GROUP_STATE_TAG);
-  sendInfo();
-  io.signal("#notify", GROUP_CHANNEL);
-  // Do not overwrite the shared state on boot: the retained value arrives with the subscription.
+  device.onReady();
+  // The helper does not send a group's state on connect, so the shared state is not overwritten on boot:
+  // the retained value arrives with the subscription.
 }
 
 void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
-  if (strcmp(tag, "#search") == 0) {
-    io.signal("#notify", GROUP_CHANNEL);
-    return;
-  }
-  if (strcmp(tag, GROUP_STATE_TAG) != 0 || type != IOSignal::TEXT ||
-      !payload || !size || !memchr(payload, 0, size)) return;
-  const char* value = strstr((const char*)payload, stateKey);
-  if (!value) return;
-  ledOn = value[3] == '1';
+  // "#search" is answered in groupState(); it returns the shared state when this message brought one.
+  const char* state = device.groupState(tag, type, payload, size);
+  if (!state) return;
+  char value[4];
+  if (!iosignal::stateValue(state, stateKey, value, sizeof(value))) return;  // no key for this board: keep the LED
+  ledOn = value[0] == '1';
   digitalWrite(LED_PIN, ledOn ? HIGH : LOW);
 }
 
@@ -78,9 +71,11 @@ void setup() {
   outputIndex.range(0, 1);
   config.begin(Serial, "ESP32 LEDs", WIFI_SSID, WIFI_PASS);
   nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) { if (io.state == IO_READY) sendInfo(); });
+  nameSetting.onChange([](const char*) { makeName(); device.name(nameText); }); // sent at once when connected
   config.setServer(IO_HOST, IO_PORT);
   config.printServer();
+  makeName();
+  device.beginGroup(GROUP_CHANNEL, nameText, "t=switch2.1");
   useIndex(outputIndex.value());
   outputIndex.onChange(useIndex);
   io.setRxBuffer(256);

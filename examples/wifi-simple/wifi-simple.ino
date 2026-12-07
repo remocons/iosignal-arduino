@@ -31,19 +31,22 @@
 #include <IOSignal.h>
 #include <IOSignalConfig.h>
 #include <Bounce2.h>
+#include <IOSignalDevice.h>
+#include <IOSignalBinding.h>
 #include <string.h>
 #include <stdlib.h>
-#include <IOSignalUi.h>
 #define WIFI_ID  "WIFI_SSID"
 #define WIFI_KEY "WIFI_PASS"
 #define SERVER_URL "io.iosignal.net"
 #define SERVER_PORT 55488
 #define SWITCH_CH "#switch"
-#define SWITCH_STATE SWITCH_CH "$state"
 
 WiFiClient client;
 IOSignal io;
 IOSignalConfig config;
+// The group's connect sequence (subscribe "#search" and "#switch$state", "#switch$name", "#switch$ui",
+// "#notify"), the search reply, the text check and the group's last $state.
+IOSignalDevice device(io);
 // $name, the device name and its app tab ("name:category"): board setting 'name'. Empty uses the sketch's
 // default; without ':' there is no category (미분류). A change is sent at once.
 IOSignalSetting nameSetting(config, "name", "Name & category (name:category)", "공유 스위치:HOME");
@@ -55,33 +58,31 @@ IOSignalSetting buttonSetting(config, "button", "Button pin, toggles s1 (-1: non
 int outPin = -1, buttonPin = -1;
 bool outHigh = false;
 Bounce2::Button button;
-char lastState[48] = "";  // the group's last $state, kept to toggle s1 and keep s2, s3
 
-void sendInfo() {
-  // $name "name:category" (the board setting 'name'); a group's $ui is the extended form (t=…).
-  char name[64];
-  iosignal::formatNameSetting(name, sizeof(name), nameSetting.value(), "공유 스위치");
-  io.signal(SWITCH_CH "$name", name);
-  io.signal(SWITCH_CH "$ui", "t=switch3.1");
-}
+// $name "name:category" from the board setting 'name'. The helper keeps the pointer.
+char nameText[iosignal::NAME_BYTES + 1];
+void makeName() { iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "공유 스위치"); }
 
 void setOutput(bool on) {
   if (outPin >= 0) digitalWrite(outPin, on == outHigh ? HIGH : LOW);
 }
 
 // A button press: the group's state with s1 flipped (s2, s3 kept), or "s1=1;s2=0;s3=0" before any state.
+// The helper keeps the group's last $state (device.lastState()).
 void toggleS1() {
-  char next[48];
-  const char* s1 = strstr(lastState, "s1=");
-  if (!lastState[0] || !s1) {
+  char next[IOSIGNAL_DEVICE_STATE_MAX + 1];
+  char value[4];
+  if (!iosignal::stateValue(device.lastState(), "s1", value, sizeof(value)) || (value[0] != '0' && value[0] != '1')) {
     strcpy(next, "s1=1;s2=0;s3=0");
   } else {
-    snprintf(next, sizeof(next), "%s", lastState);
-    char* v = next + (s1 - lastState) + 3;
-    *v = (*v == '1') ? '0' : '1';
+    snprintf(next, sizeof(next), "%s", device.lastState());
+    // The key s1 is there: the item that starts with "s1=", at the start or after a ';'.
+    char* item = next;
+    while (strncmp(item, "s1=", 3) != 0) item = strchr(item, ';') + 1;
+    item[3] = (item[3] == '1') ? '0' : '1';
   }
   Serial.print("BUTTON "); Serial.println(next);
-  io.signal(SWITCH_STATE, next);
+  device.state(next);  // writes the shared state
 }
 
 void setup() {
@@ -89,7 +90,9 @@ void setup() {
   // Wi-Fi, server and device key: set over USB, or the sketch values.
   config.begin( Serial, "Wi-Fi Simple", WIFI_ID, WIFI_KEY );
   nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) { if (io.state == IO_READY) sendInfo(); });
+  nameSetting.onChange([](const char*) { makeName(); device.name(nameText); }); // sent at once when connected
+  makeName();
+  device.beginGroup(SWITCH_CH, nameText, "t=switch3.1"); // a group's $ui is the extended form (t=…)
   outSetting.range(-1, 39);
   buttonSetting.range(-1, 39);
   outPin = atoi(outSetting.value());
@@ -123,10 +126,8 @@ void loop() {
 void onReady()
 {
   Serial.print("onReady cid: "); Serial.println( io.cid );
-  io.subscribe( "#search" );
-  io.subscribe( SWITCH_STATE );
-  sendInfo();
-  io.signal( "#notify", SWITCH_CH );
+  // A group does not send its state on connect: the stored one arrives with the subscription.
+  device.onReady();
 }
 
 void onMessage( char *tag, uint8_t payloadType, uint8_t* payload, size_t payloadSize)
@@ -134,14 +135,12 @@ void onMessage( char *tag, uint8_t payloadType, uint8_t* payload, size_t payload
   Serial.print(">> signal tag: " ); Serial.print( tag );
   Serial.print(" type: " ); Serial.print( payloadType );
   Serial.print(" size: " ); Serial.println( payloadSize );
-  if( strcmp(tag, "#search") == 0 ) io.signal( "#notify", SWITCH_CH );
-  if( payloadType == IOSignal::PAYLOAD_TYPE::TEXT && payload && payloadSize && memchr(payload, 0, payloadSize) ){
-    Serial.print("string payload: " ); Serial.println( (char *)payload  );
-    if( strcmp( tag, SWITCH_STATE ) == 0 ){
-      snprintf( lastState, sizeof(lastState), "%s", (const char*)payload );
-      // Read only this device's key, and keep the output if the key is missing.
-      const char* value = strstr( lastState, "s1=" );
-      if( value ) setOutput( value[3] == '1' );
-    }
-  }
+  const char* text = iosignal::textPayload( payloadType, payload, payloadSize );
+  if( text ){ Serial.print("string payload: " ); Serial.println( text ); }
+  // "#search" is answered in groupState(); it returns the shared state when this message brought one.
+  const char* state = device.groupState( tag, payloadType, payload, payloadSize );
+  if( !state ) return;
+  // Read only this device's key, and keep the output if the key is missing.
+  char value[4];
+  if( iosignal::stateValue( state, "s1", value, sizeof(value) ) ) setOutput( value[0] == '1' );
 }

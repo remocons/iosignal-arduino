@@ -9,8 +9,8 @@
 */
 #include <IOSignal.h>
 #include <IOSignalConfig.h>
+#include <IOSignalDevice.h>
 #include <string.h>
-#include <IOSignalUi.h>
 
 const char* WIFI_SSID = "WIFI_SSID";
 const char* WIFI_PASS = "WIFI_PASS";
@@ -21,37 +21,27 @@ const uint8_t LED_PIN = 4;
 WiFiClient client;
 IOSignal io;
 IOSignalConfig config;
+IOSignalDevice device(io);  // the connect sequence, the search reply, "?" and the text check
 // $name, the device name and its app tab ("name:category"): board setting 'name'. Empty uses the sketch's
 // default; without ':' there is no category (미분류). A change is sent at once.
 IOSignalSetting nameSetting(config, "name", "Name & category (name:category)", "ESP32-LED:HOME");
-void sendInfo() {
-  // $name "name:category" (the board setting 'name'), $ui the type or the buttons (device rules v2).
-  char name[64];
-  iosignal::formatNameSetting(name, sizeof(name), nameSetting.value(), "ESP32-LED");
-  io.signal("@$name", name);
-  io.signal("@$ui", "on,off,toggle");
-}
+// $name "name:category" from the board setting 'name'. The helper keeps the pointer.
+char nameText[iosignal::NAME_BYTES + 1];
+void makeName() { iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "ESP32-LED"); }
 bool ledOn = false;
 
-void publishState() { io.signal("@$state", ledOn ? "on=1" : "on=0"); }
+void publishState() { device.state(ledOn ? "on=1" : "on=0"); }  // kept, and sent when connected
 
 void onReady() {
   Serial.print("READY CID: "); Serial.println(io.cid);
-  io.subscribe("#search");
-  sendInfo();
-  publishState();
-  io.signal("#notify", io.cid);
+  device.onReady(); // subscribe "#search", $name, $ui, $state, "#notify"
 }
 
 void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
-  if (strcmp(tag, "#search") == 0) {
-    io.signal("#notify", io.cid);
-    return;
-  }
-  if (strcmp(tag, "@") != 0) return;
-  // Only NUL-terminated TEXT is read as a command; anything else counts as unknown.
-  const bool text = type == IOSignal::TEXT && payload && size > 0 && payload[size - 1] == 0;
-  const char* command = text ? reinterpret_cast<const char*>(payload) : "";
+  // "#search" and "?" are answered in command(); it returns only a command for this device
+  // (NUL-terminated TEXT on "@"; anything else is dropped).
+  const char* command = device.command(tag, type, payload, size);
+  if (!command) return;
   if (strcmp(command, "on") == 0) ledOn = true;
   else if (strcmp(command, "off") == 0) ledOn = false;
   else if (strcmp(command, "toggle") == 0) ledOn = !ledOn;
@@ -65,9 +55,12 @@ void setup() {
   digitalWrite(LED_PIN, LOW);
   config.begin(Serial, "ESP32-LED", WIFI_SSID, WIFI_PASS);
   nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) { if (io.state == IO_READY) sendInfo(); });
+  nameSetting.onChange([](const char*) { makeName(); device.name(nameText); }); // sent at once when connected
   config.setServer(IO_HOST, IO_PORT);
   config.printServer();
+  makeName();
+  device.begin(nameText, "on,off,toggle"); // $name and $ui: three buttons
+  device.setState("on=0");                 // the state at start
   io.setRxBuffer(256);
   io.setLog([](const char* line) { Serial.println(line); }); // e.g. no reply from a wrong port
   io.onReady(onReady);

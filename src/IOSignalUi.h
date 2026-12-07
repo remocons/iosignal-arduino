@@ -4,7 +4,10 @@
 //   $name  "name" or "name:category", split at the first ':' (no category: the apps show 미분류).
 //          64 bytes at most is recommended, so a board with the default 80-byte buffer can read it.
 //   $ui    a button list "on,off,toggle", or the extended form when its first key is t, p or v:
-//          "t=iris.2;p=1;v=1;b=on,off" (t official type, p=1 screen on $panel, v=1 picture on $view, b buttons)
+//          "t=iris.2;p=1;v=1;b=on,off" (t official type, p=1 screen on $panel, v=1 picture on $view, b buttons,
+//          e=1 the device sends momentary events)
+//   @event "press=b1;n=17": a momentary event, "name" or "name=value" and its sequence number 0..255
+//          (formatEvent, parseEvent; IOSignalDevice::event() counts the number for you)
 //
 //   char name[64];
 //   iosignal::formatName(name, sizeof(name), "Iris Basic", "HOME");                 // "Iris Basic:HOME"
@@ -15,6 +18,7 @@
 #define IOSignalUi_h
 
 #include <stddef.h>
+#include <stdint.h>
 #include <string.h>
 
 namespace iosignal {
@@ -109,6 +113,117 @@ inline bool nameIs(const char* text, const char* name) {
   const char* rest = text + len;
   while (*rest == ' ') rest++;
   return *rest == 0 || *rest == ':';
+}
+
+// Momentary events on "<cid>@event": "name" or "name=value", then ";n=<0..255>" ("press=b1;n=17").
+static const size_t EVENT_NAME_MAX = 15;   // lowercase letters and digits
+static const size_t EVENT_VALUE_MAX = 23;  // no ';', no control characters
+static const size_t EVENT_BYTES = EVENT_NAME_MAX + 1 + EVENT_VALUE_MAX + 6 + 1;  // the longest event text with its NUL
+
+inline bool eventNameOk(const char* name, size_t len) {
+  if (!name || !len || len > EVENT_NAME_MAX) return false;
+  for (size_t i = 0; i < len; i++) {
+    if (!((name[i] >= 'a' && name[i] <= 'z') || (name[i] >= '0' && name[i] <= '9'))) return false;
+  }
+  return true;
+}
+
+inline bool eventValueOk(const char* value, size_t len) {
+  if (len > EVENT_VALUE_MAX) return false;
+  for (size_t i = 0; i < len; i++) {
+    const unsigned char c = (unsigned char)value[i];
+    if (c < 0x20 || c == 0x7f || c == ';') return false;
+  }
+  return true;
+}
+
+// The text of an event into out (size n, EVENT_BYTES always fits). number: 0..255 and beyond (taken modulo 256),
+// or negative for an event without a number. Returns false and leaves out empty when the name or the value breaks
+// the rule or the text does not fit.
+inline bool formatEvent(char* out, size_t n, const char* name, const char* value, int number) {
+  if (!out || !n) return false;
+  out[0] = 0;
+  if (!value) value = "";
+  const size_t a = name ? strlen(name) : 0, b = strlen(value);
+  if (!eventNameOk(name, a) || !eventValueOk(value, b)) return false;
+  char tail[8] = "";
+  if (number >= 0) {
+    unsigned v = (unsigned)number & 255u;
+    char digits[4];
+    size_t d = 0;
+    do { digits[d++] = (char)('0' + v % 10); v /= 10; } while (v);
+    size_t t = 0;
+    tail[t++] = ';'; tail[t++] = 'n'; tail[t++] = '=';
+    while (d) tail[t++] = digits[--d];
+    tail[t] = 0;
+  }
+  const size_t c = strlen(tail);
+  if (a + (b ? b + 1 : 0) + c + 1 > n) return false;
+  size_t at = 0;
+  memcpy(out, name, a); at = a;
+  if (b) { out[at++] = '='; memcpy(out + at, value, b); at += b; }
+  memcpy(out + at, tail, c + 1);
+  return true;
+}
+
+// Reads an event text. name needs EVENT_NAME_MAX + 1 bytes, value EVENT_VALUE_MAX + 1 (smaller buffers make a
+// longer part fail). *number is 0..255, or -1 when the event has none (missing, or not such a number).
+// Returns false when it is not an event (a bad name or value).
+inline bool parseEvent(const char* text, char* name, size_t nameSize, char* value, size_t valueSize, int* number) {
+  if (number) *number = -1;
+  if (!text || !name || !value) return false;
+  const char* end = strchr(text, ';');
+  const size_t first = end ? (size_t)(end - text) : strlen(text);
+  const char* eq = (const char*)memchr(text, '=', first);
+  const size_t a = eq ? (size_t)(eq - text) : first;
+  const size_t b = eq ? first - a - 1 : 0;
+  if (!eventNameOk(text, a) || !eventValueOk(eq ? eq + 1 : "", b) || a >= nameSize || b >= valueSize) return false;
+  memcpy(name, text, a); name[a] = 0;
+  if (b) memcpy(value, eq + 1, b);
+  value[b] = 0;
+  // The pieces after the first: the last "n=" counts, other keys are skipped.
+  for (const char* piece = end ? end + 1 : nullptr; piece; ) {
+    const char* next = strchr(piece, ';');
+    const size_t len = next ? (size_t)(next - piece) : strlen(piece);
+    if (len >= 2 && piece[0] == 'n' && piece[1] == '=') {
+      int v = -1;
+      if (len >= 3 && len <= 5) {
+        v = 0;
+        for (size_t i = 2; i < len; i++) {
+          if (piece[i] < '0' || piece[i] > '9') { v = -1; break; }
+          v = v * 10 + (piece[i] - '0');
+        }
+        if (v > 255) v = -1;
+      }
+      if (number) *number = v;
+    }
+    piece = next ? next + 1 : nullptr;
+  }
+  return true;
+}
+
+// Whether a $ui says the device sends events: the extended form with the key e set to 1 ("t=switch2.1;e=1").
+inline bool uiHasEvent(const char* ui) {
+  if (!isExtendedUi(ui)) return false;
+  bool on = false;
+  for (const char* piece = ui; piece; ) {
+    const char* next = strchr(piece, ';');
+    const char* stop = next ? next : piece + strlen(piece);
+    const char* eq = (const char*)memchr(piece, '=', (size_t)(stop - piece));
+    if (eq) {
+      const char* k0 = piece; const char* k1 = eq;
+      while (k0 < k1 && *k0 == ' ') k0++;
+      while (k1 > k0 && k1[-1] == ' ') k1--;
+      if (k1 - k0 == 1 && *k0 == 'e') {
+        const char* v0 = eq + 1; const char* v1 = stop;
+        while (v0 < v1 && *v0 == ' ') v0++;
+        while (v1 > v0 && v1[-1] == ' ') v1--;
+        on = (v1 - v0 == 1 && *v0 == '1');
+      }
+    }
+    piece = next ? next + 1 : nullptr;
+  }
+  return on;
 }
 
 }  // namespace iosignal

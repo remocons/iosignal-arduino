@@ -18,6 +18,12 @@
 // The controller watches <target>@$state of every device its buttons name (a group: #ch$state), so a
 // toggle sends the opposite of the last state. Until a target's state arrives, its toggles do nothing.
 // Use io.setRxBuffer() large enough for those states (256 or more).
+//
+// Optional:
+//   buttons.onPress([](uint8_t i) { device.event("press", i ? "b2" : "b1"); });   // a pin was pressed
+//   io.setCaps(IOSignal::CAP_SIGNAL_RESULT);                                       // before io.begin()
+//   buttons.onDeliver([](uint16_t mid, const char* target) { ... });              // a command went out
+//   io.onResult([](uint16_t mid, uint8_t code, uint16_t count) { ... });          // SIGNAL_NO_TARGET: not online
 #ifndef IOSignalButtons_h
 #define IOSignalButtons_h
 
@@ -45,6 +51,17 @@ class IOSignalButtons {
   void onChange(void (*fn)()) { _changed = fn; }
   // Lines such as "BUTTON 2: ?k3vd@ r1=1" or "b1: bad setting".
   void onLog(void (*fn)(const char*)) { _log = fn; }
+  // Calls fn(i) when the pin of button i (0 for the first) was pressed, before its action runs and also when
+  // nothing can be sent. Not for a press by command ("b1") or run(). For a momentary event of the board.
+  void onPress(void (*fn)(uint8_t index)) { _pressed = fn; }
+  // Commands to devices go out with io.deliver(), so the server tells whether the device is there:
+  // fn(mid, target) is called for each command sent, and io.onResult() gets the answer with the same mid.
+  // Needs io.setCaps(IOSignal::CAP_SIGNAL_RESULT); with a server that did not agree, commands go out with
+  // signal as before and fn is not called. A group's state is always written with signal.
+  void onDeliver(void (*fn)(uint16_t mid, const char* target)) {
+    _delivered = fn;
+    _deliver = fn ? &deliverCommand : nullptr;
+  }
 
   // In setup(), after config.begin(): the pins and the settings.
   void begin() {
@@ -106,7 +123,9 @@ class IOSignalButtons {
   void loop() {
     for (uint8_t i = 0; i < _count; i++) {
       _bounce[i].update();
-      if (_bounce[i].pressed()) press(i);
+      if (!_bounce[i].pressed()) continue;
+      if (_pressed) _pressed(i);
+      press(i);
     }
   }
 
@@ -144,8 +163,10 @@ class IOSignalButtons {
     for (size_t m = 0; m < n; m++) {
       size_t len = strlen(out[m].tag);
       if (out[m].tag[len - 1] == '@') {
+        const uint16_t mid = _deliver ? _deliver(_io, out[m].tag, out[m].text) : 0;
         out[m].tag[len - 1] = 0;
-        _io.signal2(out[m].tag, "@", out[m].text);
+        if (mid) _delivered(mid, out[m].tag);
+        else _io.signal2(out[m].tag, "@", out[m].text);
         out[m].tag[len - 1] = '@';
       } else {
         _io.signal(out[m].tag, out[m].text);
@@ -177,6 +198,9 @@ class IOSignalButtons {
     char state[iosignal::STATE_MAX + 1];
     bool known;
   };
+
+  // Referred to by onDeliver() only: a sketch that does not ask for results does not link deliver().
+  static uint16_t deliverCommand(IOSignal& io, const char* tag, const char* text) { return io.deliver(tag, text); }
 
   static void settingChanged(const char*) {
     if (!_self) return;
@@ -271,6 +295,9 @@ class IOSignalButtons {
   uint8_t _watching = 0;
   void (*_changed)() = nullptr;
   void (*_log)(const char*) = nullptr;
+  void (*_pressed)(uint8_t) = nullptr;
+  void (*_delivered)(uint16_t, const char*) = nullptr;
+  uint16_t (*_deliver)(IOSignal&, const char*, const char*) = nullptr;
   // Scratch space kept off the stack (the ESP8266 loop stack is 4 KB).
   Watch _next[MAX_BUTTONS + 1];
   iosignal::Message _out[iosignal::CHANNELS_MAX];

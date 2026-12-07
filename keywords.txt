@@ -37,6 +37,10 @@ onError	KEYWORD2
 setLog	KEYWORD2
 clear	KEYWORD2
 setRxBuffer	KEYWORD2
+setCaps	KEYWORD2
+can	KEYWORD2
+deliver	KEYWORD2
+onResult	KEYWORD2
 
 #######################################
 # Methods and Functions (KEYWORD2)
@@ -94,6 +98,34 @@ ascon_aead128_decrypt	KEYWORD2
 ascon_hash256	KEYWORD2
 ascon_xof128	KEYWORD2
 ascon_cxof128	KEYWORD2
+
+#######################################
+# Device helpers (IOSignalDevice.h, IOSignalButtons.h)
+#######################################
+
+IOSignalDevice	KEYWORD1
+IOSignalButtons	KEYWORD1
+event	KEYWORD2
+onPress	KEYWORD2
+onDeliver	KEYWORD2
+
+#######################################
+# Constants (LITERAL1)
+# IOSignal
+#######################################
+
+CAP_SIGNAL_RESULT	LITERAL1
+CAP_SENDER	LITERAL1
+CAP_RX_SKIP_NOTICE	LITERAL1
+CAP_RESUME	LITERAL1
+SIGNAL_OK	LITERAL1
+SIGNAL_NO_TARGET	LITERAL1
+SIGNAL_NO_SUBSCRIBER	LITERAL1
+SIGNAL_TOO_BIG	LITERAL1
+SIGNAL_RATE_LIMITED	LITERAL1
+SIGNAL_DENIED	LITERAL1
+SIGNAL_BAD_TAG	LITERAL1
+IO_ERR_RX_SKIPPED	LITERAL1
 
 #######################################
 # Constants (LITERAL1)

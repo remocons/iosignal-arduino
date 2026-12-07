@@ -23,7 +23,7 @@
 #include <IOSignalConfig.h>
 #include <string.h>
 #include <Bounce2.h>
-#include <IOSignalUi.h>
+#include <IOSignalDevice.h>
 
 #define RELAY_PIN    0
 #define BUTTON_PIN   2
@@ -37,6 +37,7 @@
 IOSignalConfig config;
 WiFiClient client;
 IOSignal io;
+IOSignalDevice device(io);  // the connect sequence, the search reply, "?" and the text check
 // $name, the device name and its app tab ("name:category"): board setting 'name'. Empty uses the sketch's
 // default; without ':' there is no category (미분류). A change is sent at once.
 IOSignalSetting nameSetting(config, "name", "Name & category (name:category)", "ESP01-Relay-Btn:HOME");
@@ -44,18 +45,10 @@ IOSignalSetting nameSetting(config, "name", "Name & category (name:category)", "
 Bounce2::Button button = Bounce2::Button();
 bool relayOn = false;
 
-void sendInfo() {
-  // $name "name:category" (the board setting 'name'), $ui the type and buttons for apps without it.
-  char name[64];
-  iosignal::formatNameSetting(name, sizeof(name), nameSetting.value(), "ESP01-Relay-Btn");
-  io.signal("@$name", name);
-  io.signal("@$ui", "t=relay1.1;b=r1=1,r1=0");
-}
+char nameText[64];  // $name as sent: the board setting 'name', formatted
 
-void publishState() {
-  if (io.state != IO_READY) return;
-  io.signal("@$state", relayOn ? "r1=1" : "r1=0");
-}
+// Kept by the helper (for "?" and a reconnect) and sent when connected.
+void publishState() { device.state(relayOn ? "r1=1" : "r1=0"); }
 
 void setRelay(bool on) {
   relayOn = on;
@@ -66,25 +59,22 @@ void setRelay(bool on) {
 void onReady() {
   Serial.print("READY CID: ");
   Serial.println(io.cid);
-  io.subscribe("#search");
-  sendInfo();
-  publishState();
-  io.signal("#notify", io.cid);
+  device.onReady();  // subscribe "#search", $name, $ui, $state, "#notify"
 }
 
 void onMessage(char *tag, uint8_t payloadType, uint8_t *payload, size_t payloadSize) {
-  if (strcmp(tag, "#search") == 0) { io.signal("#notify", io.cid); return; }
+  // "#search" and "?" are answered in command(); it returns only a command for this device
+  // (non-text and unterminated payloads are dropped there).
+  const char *c = device.command(tag, payloadType, payload, payloadSize);
+  if (!c) return;
 
-  // Ignore non-text or unterminated payloads before using string APIs.
-  if (strcmp(tag, "@") != 0 || payloadType != IOSignal::PAYLOAD_TYPE::TEXT || !payload ||
-      !payloadSize || !memchr(payload, 0, payloadSize)) return;
-
-  // r1=1 / r1=0, and all=1 / all=0 (device rules: channel keys). Anything else, '?' too, gets the state.
-  const char *c = (const char *)payload;
+  // r1=1 / r1=0, all=1 / all=0 (device rules: channel keys), and on / off / toggle (a device with one channel).
+  // Anything else gets the state.
   Serial.print("CMD ");
   Serial.println(c);
-  if (strcmp(c, "r1=1") == 0 || strcmp(c, "all=1") == 0) setRelay(true);
-  else if (strcmp(c, "r1=0") == 0 || strcmp(c, "all=0") == 0) setRelay(false);
+  if (strcmp(c, "r1=1") == 0 || strcmp(c, "all=1") == 0 || strcmp(c, "on") == 0) setRelay(true);
+  else if (strcmp(c, "r1=0") == 0 || strcmp(c, "all=0") == 0 || strcmp(c, "off") == 0) setRelay(false);
+  else if (strcmp(c, "toggle") == 0) setRelay(!relayOn);
   else publishState();
 }
 
@@ -101,9 +91,16 @@ void setup() {
   // Wi-Fi, server and device key: stored over USB, or the sketch values.
   config.begin(Serial, "ESP01-Relay-Btn", WIFI_SSID, WIFI_PASS);
   nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) { if (io.state == IO_READY) sendInfo(); });
+  nameSetting.onChange([](const char*) {
+    iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "ESP01-Relay-Btn");
+    device.name(nameText);  // sent at once when connected
+  });
   config.setServer("io.iosignal.net", 55488);
   config.printServer();
+  // $name "name:category" (the board setting 'name') and $ui; the helper sends them on ready.
+  iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "ESP01-Relay-Btn");
+  device.begin(nameText, "t=relay1.1;b=r1=1,r1=0");  // the type, and buttons for apps without it
+  publishState();  // kept: the first $state goes out on ready
 
   io.setRxBuffer(200);
   io.onReady(onReady);

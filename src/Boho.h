@@ -44,6 +44,7 @@ class Boho : public BohoClock
     Boho(void);
     void clearAuth(void);
     void set_id8(const char* id);                 // at most 8 bytes
+    void copy_id8(const uint8_t* id8);            // 8 bytes as they are (may hold 0)
     void set_key(const char* key);
     void set_key(const void* key, size_t len);
     void set_id_key(const char* id_key);          // "id.key"

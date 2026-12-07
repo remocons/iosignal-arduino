@@ -92,6 +92,11 @@ void Boho::clearAuth(void)
   clearClock();
 }
 
+void Boho::copy_id8(const uint8_t *id8)
+{
+  memcpy(_id8, id8, sizeof(_id8));
+}
+
 void Boho::set_id8(const char *id)
 {
   memset(_id8, 0, sizeof(_id8));

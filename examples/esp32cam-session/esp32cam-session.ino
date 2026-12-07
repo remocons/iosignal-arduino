@@ -11,8 +11,8 @@
 #include "esp_camera.h"
 #include <IOSignal.h>
 #include <IOSignalConfig.h>
+#include <IOSignalDevice.h>
 #include <string.h>
-#include <IOSignalUi.h>
 #include "E2ESession.h"
 
 const char* WIFI_SSID = "WIFI_SSID";
@@ -21,6 +21,7 @@ const char* WIFI_PASS = "WIFI_PASS";
 WiFiClient client;
 IOSignal io;
 IOSignalConfig config;
+IOSignalDevice device(io);  // the connect sequence, the search reply, "?" and the text check
 
 // $name, the device name and its app tab ("name:category"): board setting 'name'. Empty uses the sketch's
 // default; without ':' there is no category (미분류). A change is sent at once.
@@ -58,20 +59,18 @@ unsigned long sessionStart = 0, rotatedAt = 0, lastRequest = 0, lastHello = 0, l
 uint32_t lastNoticeSeq = 0;
 bool requestSeen = false, helloSeen = false;
 
-void sendInfo() {
-  // $name "name:category" (the board setting 'name'), $ui the type or the buttons (device rules v2).
-  char name[64];
-  iosignal::formatNameSetting(name, sizeof(name), nameSetting.value(), "ESP32-CAM");
-  io.signal("@$name", name);
-  io.signal("@$ui", "t=camera-session.1");
-}
+// $name "name:category" from the board setting 'name'. The helper keeps the pointer.
+char nameText[iosignal::NAME_BYTES + 1];
+void makeName() { iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "ESP32-CAM"); }
 
-void publishState() {
+// send false: only kept, for the helper to send in its place of the connect sequence.
+void publishState(bool send = true) {
   // cam=0: the camera did not start (it is tried again), so no pictures come even with a session.
   char text[56];
   snprintf(text, sizeof(text), "on=%c;interval=%ld;session=%c;cam=%c", sending ? '1' : '0', interval.toInt(),
            sessionActive ? '1' : '0', cameraReady ? '1' : '0');
-  io.signal("@$state", text);
+  if (send) device.state(text);  // kept, and sent when connected
+  else device.setState(text);
 }
 
 // ---------------------------------------------------------------- session
@@ -98,14 +97,15 @@ void endSession(const char* why) {
 }
 
 // Nobody has the session: a new nonce, no holder, and every open card may answer.
-void restartSessions(const char* why) {
+// sendState false: the state is only kept (the connect sequence sends it).
+void restartSessions(const char* why, bool sendState = true) {
   endSession(why);
   memset(holder, 0, sizeof(holder));
   havePrevNonce = false;
   newNonce();
   rotatedAt = 0;
   sendChallenge(e2esession::START);
-  publishState();
+  publishState(sendState);
 }
 
 void onHello(const uint8_t* data, size_t size) {
@@ -243,25 +243,20 @@ void sendPicture() {
 void onReady() {
   Serial.print("READY CID: ");
   Serial.println(io.cid);
-  io.subscribe("#search");
-  sendInfo();
   // A new connection may have a new CID: receivers start again.
-  restartSessions("connected again");
-  io.signal("#notify", io.cid);
+  restartSessions("connected again", false);
+  device.onReady();  // subscribe "#search", $name, $ui, $state, "#notify"
   if (!e2eKey.value()[0]) Serial.println("No e2e_key: set it on the board settings page. No pictures until then.");
 }
 
 void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
-  if (strcmp(tag, "#search") == 0) {
-    io.signal("#notify", io.cid);
-    return;
-  }
-  if (strcmp(tag, "@e2e-hello") == 0) {
+  if (strcmp(tag, "@e2e-hello") == 0) {  // binary, not a command: handled here
     if (type == IOSignal::BINARY && payload) onHello(payload, size);
     return;
   }
-  if (strcmp(tag, "@") != 0 || type != IOSignal::TEXT || !payload || !size || !memchr(payload, 0, size)) return;
-  const char* command = (const char*)payload;
+  // "#search" and "?" are answered in command(); it returns only a command for this device.
+  const char* command = device.command(tag, type, payload, size);
+  if (!command) return;
   if (strcmp(command, "on") == 0) sending = true;
   else if (strcmp(command, "off") == 0) sending = false;
   else if (strcmp(command, "toggle") == 0) sending = !sending;
@@ -274,18 +269,21 @@ void setup() {
   // Wi-Fi, server and device key: set over USB, or the sketch values.
   config.begin(Serial, "ESP32-CAM", WIFI_SSID, WIFI_PASS);
   nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) { if (io.state == IO_READY) sendInfo(); });
+  nameSetting.onChange([](const char*) { makeName(); device.name(nameText); });  // sent at once when connected
   e2eKey.maxLength(64);
   e2eKey.onChange([](const char*) { restartSessions("new e2e_key"); });  // sessions made with the old key end
   interval.range(100, 60000);
-  interval.onChange([](const char*) { if (io.state == IO_READY) publishState(); });
+  interval.onChange([](const char*) { publishState(); });
   config.setServer("io.iosignal.net", 55488);
   config.printServer();
+  makeName();
+  device.begin(nameText, "t=camera-session.1");  // $name and $ui: the official type
 
   newNonce();
   cameraReady = cameraSetup();
   cameraTriedAt = millis();
   if (!cameraReady) Serial.println("Camera init failed: no pictures (board settings still work), trying again");
+  publishState(false);  // the state at start
 
   io.setRxBuffer(200);
   io.setLog([](const char* line) { Serial.println(line); });

@@ -28,7 +28,7 @@
 #include <Bounce2.h>
 #include <U8g2lib.h>
 #include <Wire.h>
-#include <IOSignalUi.h>
+#include <IOSignalDevice.h>
 
 // Buttons
 #define BTN_UP     16   // D0  SW1 *EXTERNAL HARDWARE PULLUP
@@ -51,6 +51,7 @@
 IOSignalConfig config;
 WiFiClient client;
 IOSignal io;
+IOSignalDevice device(io);  // the connect sequence, the search reply, "?" and the text check
 // $name, the device name and its app tab ("name:category"): board setting 'name'. Empty uses the sketch's
 // default; without ':' there is no category (미분류). A change is sent at once.
 IOSignalSetting nameSetting(config, "name", "Name & category (name:category)", "Remocon8266:HOME");
@@ -70,19 +71,13 @@ char message[96] = "";           // the last @msg, shown until messageUntil
 unsigned long messageUntil = 0;
 bool infoPage = false;           // SW4: CID, IP and server instead of the states
 
-void sendInfo() {
-  // $name "name:category" (the board setting 'name'), $ui the type or the buttons (device rules v2).
-  char name[64];
-  iosignal::formatNameSetting(name, sizeof(name), nameSetting.value(), "Remocon8266");
-  io.signal("@$name", name);
-  io.signal("@$ui", "t=switch3.1");
-}
+char nameText[64];               // $name as sent: the board setting 'name', formatted
 
+// Kept by the helper (for "?" and a reconnect) and sent when connected.
 void publishState() {
-  if (io.state != IO_READY) return;
   char text[30];
   snprintf(text, sizeof(text), "s1=%c;s2=%c;s3=%c", states[0], states[1], states[2]);
-  io.signal("@$state", text);
+  device.state(text);
 }
 
 // ---------------------------------------------------------------- OLED
@@ -172,29 +167,24 @@ void setOutput(uint8_t i, char value, const char* from) {
 void onReady() {
   Serial.print("onReady cid: ");
   Serial.println(io.cid);
-  io.subscribe("#search");
-  sendInfo();
-  publishState();
-  io.signal("#notify", io.cid);
+  device.onReady();  // subscribe "#search", $name, $ui, $state, "#notify"
   show();
 }
 
 void onMessage(char* tag, uint8_t payloadType, uint8_t* payload, size_t payloadSize) {
-  if (strcmp(tag, "#search") == 0) { io.signal("#notify", io.cid); return; }
-
-  // Ignore non-text or unterminated payloads before using string APIs.
-  if (payloadType != IOSignal::PAYLOAD_TYPE::TEXT || !payload ||
-      !payloadSize || !memchr(payload, 0, payloadSize)) return;
-  const char* c = (const char*)payload;
-
   if (strcmp(tag, "@msg") == 0) {
+    // Ignore non-text or unterminated payloads before using string APIs.
+    const char* c = iosignal::textPayload(payloadType, payload, payloadSize);
+    if (!c) return;
     strncpy(message, c, sizeof(message) - 1);
     message[sizeof(message) - 1] = 0;
     messageUntil = millis() + 6000;
     show();
     return;
   }
-  if (strcmp(tag, "@") != 0) return;
+  // "#search" and "?" are answered in command(); it returns only a command for this device.
+  const char* c = device.command(tag, payloadType, payload, payloadSize);
+  if (!c) return;
 
   // s1=1 sets an output, all=1 / all=0 sets all three (device rules). Unknown commands still get a reply.
   Serial.print("CMD ");
@@ -233,9 +223,16 @@ void setup() {
   // Wi-Fi, server and device key: set over USB, or the sketch values.
   config.begin(Serial, "Remocon8266", WIFI_ID, WIFI_KEY);
   nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) { if (io.state == IO_READY) sendInfo(); });
+  nameSetting.onChange([](const char*) {
+    iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "Remocon8266");
+    device.name(nameText);  // sent at once when connected
+  });
   config.setServer(SERVER_URL, SERVER_PORT);
   config.printServer();
+  // $name "name:category" (the board setting 'name') and $ui; the helper sends them on ready.
+  iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "Remocon8266");
+  device.begin(nameText, "t=switch3.1");
+  publishState();  // kept: the first $state goes out on ready
   io.setRxBuffer(200);
   io.setLog([](const char* line) { Serial.println(line); });
   io.onReady(&onReady);

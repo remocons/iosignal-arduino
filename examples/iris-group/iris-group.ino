@@ -7,19 +7,24 @@
 #include <IOSignal.h>
 #include <IOSignalConfig.h>
 #include <Bounce2.h>
+#include <IOSignalDevice.h>
+#include <IOSignalBinding.h>
 #include <string.h>
-#include <IOSignalUi.h>
 const char* WIFI_SSID = "WIFI_SSID";
 const char* WIFI_PASS = "WIFI_PASS";
 WiFiClient client;
 IOSignal io;
 // Wi-Fi, server and device key: set over USB on https://arduino.iosignal.net/wifi/, or the sketch values.
 IOSignalConfig config;
+// The group's connect sequence (subscribe "#search" and the shared $state, $name, $ui, "#notify"),
+// the search reply and the text check.
+IOSignalDevice device(io);
 // $name, the device name and its app tab ("name:category"): board setting 'name'. Empty: "Iris Lights <group id>:iris G<group id>"
 // from the DIP switches; an empty name part (":Kitchen") keeps the DIP name.
 IOSignalSetting nameSetting(config, "name", "Name & category (empty: from DIP)", "");
 void connectNetwork() {
   config.begin(Serial, "Iris Group", WIFI_SSID, WIFI_PASS);
+  makeInfo(); // again with the stored name setting: config.begin() loads it
   config.setServer("io.iosignal.net", 55488);
   config.printServer();
   io.setRxBuffer(256);
@@ -39,21 +44,18 @@ const uint8_t DIP_PINS[] = {21, 20, 10, 7, 6, 5};
 CRGB leds[4];
 Bounce2::Button buttons[2];
 uint8_t groupId = 0, deviceId = 0;
-char channel[16], stateTag[24], nameTag[24], uiTag[24], groupName[64];
+char channel[16], groupName[64];
 char states[9] = "00000000";
 // Buttons write the whole state, so wait for the stored value. A new group has none.
 bool stateKnown = false;
 unsigned long readyAt = 0;
 // The group's $name "Iris Lights <group id>:<category>". Every member sends the same $name and $ui (t=switch8.1).
+// The helper keeps the pointer.
 void makeInfo() {
   char name[24], category[16];
   snprintf(name, sizeof(name), "Iris Lights %u", groupId);
   snprintf(category, sizeof(category), "iris G%u", groupId);
   iosignal::formatNameSetting(groupName, sizeof(groupName), nameSetting.value(), name, category);
-}
-void sendInfo() {
-  io.signal(nameTag, groupName);
-  io.signal(uiTag, "t=switch8.1");
 }
 void applyState() {
   const bool on = states[deviceId] == '1';
@@ -71,23 +73,21 @@ void publishState() {
     if (i) strcat(text, ";");
     strcat(text, item);
   }
-  io.signal(stateTag, text);
+  device.state(text); // writes the shared state
 }
 void onReady() {
   readyAt = millis();
-  io.subscribe(stateTag); io.subscribe("#search");
-  sendInfo();
-  io.signal("#notify", channel);
-  // Do not overwrite the shared state on reconnect.
+  device.onReady();
+  // The helper does not send a group's state on connect: the shared state is not overwritten on reconnect.
 }
 void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
-  if (strcmp(tag, "#search") == 0) { io.signal("#notify", channel); return; }
-  if (strcmp(tag, stateTag) != 0 || type != IOSignal::TEXT || !payload || !size || !memchr(payload, 0, size)) return;
+  // "#search" is answered in groupState(); it returns the shared state when this message brought one.
+  const char* state = device.groupState(tag, type, payload, size);
+  if (!state) return;
   for (uint8_t i = 0; i < 8; i++) {
-    char key[4];
-    snprintf(key, sizeof(key), "s%u=", i + 1);
-    const char* value = strstr((const char*)payload, key);
-    if (value) states[i] = value[3] == '1' ? '1' : '0';
+    char key[4], value[4];
+    snprintf(key, sizeof(key), "s%u", i + 1);
+    if (iosignal::stateValue(state, key, value, sizeof(value))) states[i] = value[0] == '1' ? '1' : '0';
   }
   stateKnown = true;
   applyState();
@@ -102,12 +102,10 @@ void setup() {
     deviceId = (deviceId << 1) | (digitalRead(DIP_PINS[i+3]) == LOW);
   }
   snprintf(channel, sizeof(channel), "#Iris-g%u", groupId);
-  snprintf(stateTag, sizeof(stateTag), "%s$state", channel);
-  snprintf(nameTag, sizeof(nameTag), "%s$name", channel);
-  snprintf(uiTag, sizeof(uiTag), "%s$ui", channel);
   makeInfo();
   nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) { makeInfo(); if (io.state == IO_READY) sendInfo(); });
+  nameSetting.onChange([](const char*) { makeInfo(); device.name(groupName); }); // sent at once when connected
+  device.beginGroup(channel, groupName, "t=switch8.1");
   for (uint8_t i = 0; i < 2; i++) {
     buttons[i].attach(BUTTON_PINS[i], INPUT_PULLUP);
     buttons[i].interval(10); buttons[i].setPressedState(LOW);

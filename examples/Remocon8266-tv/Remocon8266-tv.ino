@@ -35,7 +35,7 @@
 #include <Bounce2.h>
 #include <U8g2lib.h>
 #include <Wire.h>
-#include <IOSignalUi.h>
+#include <IOSignalDevice.h>
 
 // Buttons
 #define BTN_UP     16   // D0  SW1 *EXTERNAL HARDWARE PULLUP
@@ -54,6 +54,8 @@
 IOSignalConfig config;
 WiFiClient client;
 IOSignal io;
+// This board as a device (its own card): the connect sequence, the search reply, "?" and the text check.
+IOSignalDevice device(io);
 // $name, the device name and its app tab ("name:category"): board setting 'name'.
 IOSignalSetting nameSetting(config, "name", "Name & category (name:category)", "Remocon8266 TV:HOME");
 // The bayo.tv screen's CID; empty: the first bayo.tv found on this router.
@@ -89,21 +91,16 @@ char lastSent[24] = "";   // the last command, shown until the state answers
 unsigned long titlePageAt = 0;
 uint8_t titlePage = 0;
 
-void sendInfo() {
-  char name[64];
-  iosignal::formatNameSetting(name, sizeof(name), nameSetting.value(), "Remocon8266 TV");
-  io.signal("@$name", name);
-  // The card's buttons are bayo.tv commands: this board sends them on to the screen.
-  io.signal("@$ui", "playToggle,left,right,down,vol+,vol-,mute");
-}
+char nameText[64];  // $name as sent: the board setting 'name', formatted
 
 // This board's own state for its card: tv=?3vtg;link=1;state=playing;vol=70
-void publishState() {
-  if (io.state != IO_READY) return;
+// send false: only kept, for the helper to send in its place of the connect sequence.
+void publishState(bool send = true) {
   char text[80];
   snprintf(text, sizeof(text), "tv=%s;link=%c;state=%s;vol=%d", tv[0] ? tv : "-", screen.known ? '1' : '0',
            screen.known ? screen.state : "-", screen.volume);
-  io.signal("@$state", text);
+  if (send) device.state(text);  // kept, and sent when connected
+  else device.setState(text);
 }
 
 // ---------------------------------------------------------------- the screen's $state
@@ -324,22 +321,44 @@ void show() {
 void onReady() {
   Serial.print("onReady cid: ");
   Serial.println(io.cid);
-  io.subscribe("#search");
-  sendInfo();
-  io.signal("#notify", io.cid);
+  tv[0] = 0;  // no screen yet on this connection
+  publishState(false);
+  device.onReady();  // subscribe "#search", $name, $ui, $state, "#notify"
   const char* chosen = target.value();
-  tv[0] = 0;
-  if (chosen[0]) useScreen(chosen);
+  if (chosen[0]) useScreen(chosen);  // sends the state again, with the screen
   else findScreen();
-  publishState();
   show();
 }
 
 void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
-  if (strcmp(tag, "#search") == 0) { io.signal("#notify", io.cid); return; }
+  // This board as a device: "#search" and "?" are answered in command(); it returns only a command
+  // for this board (tag "@", NUL-terminated text).
+  const char* command = device.command(tag, type, payload, size);
+  if (command) {
+    // target=<cid>, b1=<command>, b1-b4 (press), or a bayo.tv command to pass on.
+    Serial.print("CMD ");
+    Serial.println(command);
+    const char* eq = strchr(command, '=');
+    if (eq) {
+      const size_t len = eq - command;
+      bool ok = false;
+      if (len == 6 && strncmp(command, "target", 6) == 0) ok = target.setFromRemote(eq + 1);
+      for (uint8_t i = 0; i < 4 && !ok; i++)
+        if (len == 2 && command[0] == 'b' && command[1] == char('1' + i)) ok = COMMANDS[i]->setFromRemote(eq + 1);
+    } else if (command[0] == 'b' && command[1] >= '1' && command[1] <= '4' && !command[2]) {
+      sendCommand(COMMANDS[command[1] - '1']->value());
+    } else {
+      sendCommand(command);
+    }
+    publishState();
+    show();
+    return;
+  }
+  if (strcmp(tag, "#search") == 0 || strcmp(tag, "@") == 0) return;  // done by the helper
   if (!payload || !size || (type != IOSignal::TEXT && type != IOSignal::MJSON)) return;
 
-  // A copy with an end, for the string functions (MJSON is not always terminated).
+  // The screen's and the other devices' messages. A copy with an end, for the string functions
+  // (MJSON is not always terminated).
   static char text[1024];
   const size_t n = size < sizeof(text) - 1 ? size : sizeof(text) - 1;
   memcpy(text, payload, n);
@@ -381,26 +400,6 @@ void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
     show();
     return;
   }
-
-  // Commands to this board: target=<cid>, b1=<command>, b1-b4 (press), or a bayo.tv command to pass on.
-  if (strcmp(tag, "@") == 0 && type == IOSignal::TEXT) {
-    Serial.print("CMD ");
-    Serial.println(text);
-    const char* eq = strchr(text, '=');
-    if (eq) {
-      const size_t len = eq - text;
-      bool ok = false;
-      if (len == 6 && strncmp(text, "target", 6) == 0) ok = target.setFromRemote(eq + 1);
-      for (uint8_t i = 0; i < 4 && !ok; i++)
-        if (len == 2 && text[0] == 'b' && text[1] == char('1' + i)) ok = COMMANDS[i]->setFromRemote(eq + 1);
-    } else if (text[0] == 'b' && text[1] >= '1' && text[1] <= '4' && !text[2]) {
-      sendCommand(COMMANDS[text[1] - '1']->value());
-    } else {
-      sendCommand(text);
-    }
-    publishState();
-    show();
-  }
 }
 
 void setup() {
@@ -419,7 +418,10 @@ void setup() {
 
   config.begin(Serial, "Remocon8266 TV", WIFI_ID, WIFI_KEY);
   nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) { if (io.state == IO_READY) sendInfo(); });
+  nameSetting.onChange([](const char*) {
+    iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "Remocon8266 TV");
+    device.name(nameText);  // sent at once when connected
+  });
   // A new target: use it, or find a screen again when it was cleared.
   target.onChange([](const char* cid) {
     if (io.state != IO_READY) return;
@@ -429,6 +431,10 @@ void setup() {
   });
   config.setServer(SERVER_URL, SERVER_PORT);
   config.printServer();
+  // $name "name:category" (the board setting 'name') and $ui; the helper sends them on ready.
+  iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "Remocon8266 TV");
+  // The card's buttons are bayo.tv commands: this board sends them on to the screen.
+  device.begin(nameText, "playToggle,left,right,down,vol+,vol-,mute");
   Serial.print("TARGET ");
   Serial.println(target.value()[0] ? target.value() : "(find bayo.tv)");
 

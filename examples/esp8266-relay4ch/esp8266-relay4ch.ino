@@ -27,7 +27,7 @@
 #include <Arduino.h>
 #include <IOSignal.h>
 #include <IOSignalConfig.h>
-#include <IOSignalUi.h>
+#include <IOSignalDevice.h>
 #include <Bounce2.h>
 
 #define BUTTON_PIN 5  // IO5 on the IO header; the other side of the button goes to GND
@@ -47,16 +47,11 @@ const char* WIFI_PASS = SECRET_WIFI_PASS;
 WiFiClient client;
 IOSignalConfig config;
 IOSignal io;
+IOSignalDevice device(io);  // the connect sequence, the search reply, "?" and the text check
 // $name, the device name and its app tab ("name:category"): board setting 'name'. Empty uses the sketch's
 // default; without ':' there is no category (미분류). A change is sent at once.
 IOSignalSetting nameSetting(config, "name", "Name & category (name:category)", "Relay4CH:HOME");
-void sendInfo() {
-  // $name "name:category" (the board setting 'name'), $ui the type or the buttons (device rules v2).
-  char name[64];
-  iosignal::formatNameSetting(name, sizeof(name), nameSetting.value(), "Relay4CH");
-  io.signal("@$name", name);
-  io.signal("@$ui", "t=relay4.1");
-}
+char nameText[64];  // $name as sent: the board setting 'name', formatted
 
 Bounce2::Button aBtn = Bounce2::Button();
 
@@ -65,10 +60,11 @@ char last_states[] = "10000";
 uint8_t pinMap[] = { 2, 13, 12, 14, 16};
 
 
+// Kept by the helper (for "?" and a reconnect) and sent when connected.
 void publishState() {
   char text[32];
   snprintf(text, sizeof(text), "r1=%c;r2=%c;r3=%c;r4=%c", states[1], states[2], states[3], states[4]);
-  io.signal("@$state", text);
+  device.state(text);
 }
 
 void stateChange(int i){
@@ -142,12 +138,19 @@ void setup() {
   // Wi-Fi, server and device key: set over USB, or the sketch values.
   config.begin( Serial, "Relay4CH", WIFI_SSID, WIFI_PASS );
   nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) { if (io.state == IO_READY) sendInfo(); });
+  nameSetting.onChange([](const char*) {
+    iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "Relay4CH");
+    device.name(nameText);  // sent at once when connected
+  });
 #ifdef SECRET_ID_KEY
   config.setKey( SECRET_ID_KEY ); // optional key (id.key) from _secrets.h; one set over USB wins
 #endif
   config.setServer( "io.iosignal.net", 55488 );
   config.printServer();
+  // $name "name:category" (the board setting 'name') and $ui; the helper sends them on ready.
+  iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "Relay4CH");
+  device.begin(nameText, "t=relay4.1");
+  publishState();  // kept: the first $state goes out on ready
   io.setRxBuffer( 200 );
   io.setLog( [](const char* line) { Serial.println(line); } );
   io.onReady( &onReady );
@@ -169,11 +172,7 @@ void onReady()
 {
   Serial.print("onReady cid: ");
   Serial.println( io.cid );
-  io.subscribe("#search");
-  sendInfo();
-  publishState();
-  io.signal("#notify", io.cid);
-  
+  device.onReady(); // subscribe "#search", $name, $ui, $state, "#notify"
 }
 
 void onMessage( char *tag, uint8_t payloadType, uint8_t* payload, size_t payloadSize)
@@ -187,40 +186,33 @@ void onMessage( char *tag, uint8_t payloadType, uint8_t* payload, size_t payload
   Serial.print(" size: " );
   Serial.println( payloadSize );
 
-  if( payloadType == IOSignal::PAYLOAD_TYPE::TEXT && payload && payloadSize && memchr(payload, 0, payloadSize) ){  
+  if( iosignal::textPayload(payloadType, payload, payloadSize) ){
     Serial.print("string payload: " );
     Serial.println( (char *)payload  );
   }
 
-  if( strcmp(tag, "#search") == 0){
-    io.signal( "#notify", io.cid );
-  }
+  // "#search" and "?" are answered in command(); it returns only a command for this device
+  // (non-text and unterminated payloads are dropped there).
+  const char *c = device.command(tag, payloadType, payload, payloadSize);
+  if (!c) return;
 
-  // Ignore non-text or unterminated payloads before using string APIs.
-  if (payloadType != IOSignal::PAYLOAD_TYPE::TEXT || !payload ||
-      !payloadSize || !memchr(payload, 0, payloadSize)) return;
-
-  if( strcmp(tag, "@") == 0){
-    const char *c = (const char *)payload;
-    if( c[0] == 'r' && c[1] >= '1' && c[1] <= '4' && c[2] == '=' && (c[3] == '0' || c[3] == '1') && c[4] == 0 ){
-      states[c[1] - '0'] = c[3];
-      stateChange(c[1] - '0');
-    }else if( strcmp(c, "all=1") == 0 || strcmp(c, "all=0") == 0 ){
-      setAll(c[4]);
-    // The name commands below are for IR routers, which do not know the state.
-    }else if( strcmp((char *)payload, "L") == 0){
-      toggle(0);
-    }else if( strcmp((char *)payload, "A") == 0){
-      toggle(1);
-    }else if( strcmp((char *)payload, "B") == 0){
-      toggle(2);
-    }else if( strcmp((char *)payload, "C") == 0){
-      toggle(3);
-    }else if( strcmp((char *)payload, "D") == 0){
-      toggle(4);
-    }else{
-      publishState(); // Unknown commands still get a reply.
-    }
+  if( c[0] == 'r' && c[1] >= '1' && c[1] <= '4' && c[2] == '=' && (c[3] == '0' || c[3] == '1') && c[4] == 0 ){
+    states[c[1] - '0'] = c[3];
+    stateChange(c[1] - '0');
+  }else if( strcmp(c, "all=1") == 0 || strcmp(c, "all=0") == 0 ){
+    setAll(c[4]);
+  // The name commands below are for IR routers, which do not know the state.
+  }else if( strcmp(c, "L") == 0){
+    toggle(0);
+  }else if( strcmp(c, "A") == 0){
+    toggle(1);
+  }else if( strcmp(c, "B") == 0){
+    toggle(2);
+  }else if( strcmp(c, "C") == 0){
+    toggle(3);
+  }else if( strcmp(c, "D") == 0){
+    toggle(4);
+  }else{
+    publishState(); // Unknown commands still get a reply.
   }
-      
 }

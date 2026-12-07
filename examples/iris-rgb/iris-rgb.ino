@@ -8,8 +8,8 @@
 #include <IOSignal.h>
 #include <IOSignalConfig.h>
 #include <Bounce2.h>
+#include <IOSignalDevice.h>
 #include <string.h>
-#include <IOSignalUi.h>
 #include <stdlib.h>
 // USB serial blocks when the cable is in but no monitor reads it.
 // Skip a log line when it does not fit, so buttons and commands stay responsive.
@@ -32,18 +32,21 @@ WiFiClient client;
 IOSignal io;
 // Wi-Fi, server and device key: set over USB on https://arduino.iosignal.net/wifi/, or the sketch values.
 IOSignalConfig config;
+IOSignalDevice device(io); // the connect sequence, the search reply, "?" and the text check
 void connectNetwork() {
   config.begin(Serial, "Iris RGB", WIFI_SSID, WIFI_PASS);
+  makeInfo(); // again with the stored name setting: config.begin() loads it
   config.setServer("io.iosignal.net", 55488);
   config.printServer();
   WiFi.setSleep(false); // Power save delays incoming signals by 100-800 ms.
   io.setRxBuffer(256);
+  io.setCaps(IOSignal::CAP_RESUME); // without a key: keep the CID when the connection drops and comes back
   io.onReady(onReady);
   io.onMessage(onMessage);
   io.setLog([](const char* m) { logLine(m, ""); }); // e.g. a send that failed and reconnects
   if (config.key()) io.auth(config.key()); // a device key set over USB, else anonymous
   io.begin(&client, config.host(), config.port());
-  // No key: the server gives a new CID on each connection and the app finds it by #search.
+  // No key: the app finds the CID by #search. It is new after a restart, or when the server does not resume.
 }
 void pollNetwork() {
   config.loop(); // USB setup requests, Wi-Fi reconnect
@@ -63,17 +66,13 @@ uint8_t groupId = 0, deviceId = 0;
 // $name, the device name and its app tab ("name:category"): board setting 'name'. Empty: "iris<device id>:iris G<group id>"
 // from the DIP switches; an empty name part (":Kitchen") keeps the DIP name.
 IOSignalSetting nameSetting(config, "name", "Name & category (empty: from DIP)", "");
-// $name "iris<device id>:<category>" and $ui "t=iris.2" (device rules v2).
+// $name "iris<device id>:<category>" and $ui "t=iris.2" (device rules v2). The helper keeps the pointer.
 char deviceName[64];
 void makeInfo() {
   char name[12], category[16];
   snprintf(name, sizeof(name), "iris%u", deviceId);
   snprintf(category, sizeof(category), "iris G%u", groupId);
   iosignal::formatNameSetting(deviceName, sizeof(deviceName), nameSetting.value(), name, category);
-}
-void sendInfo() {
-  io.signal("@$name", deviceName);
-  io.signal("@$ui", "t=iris.2");
 }
 char groupChannel[16]; // #iris-g<group id>: members only, carries "on" and "off".
 
@@ -110,7 +109,8 @@ CRGB hueColor(uint16_t h) {
 // reads as h or b. All four alike: on=1;h=30;b=50. Hues alike, levels not: on=1;h=30;b=80;b1=80;b2=0;b3=50;b4=50.
 // h is left out when the hues differ (each hN is sent); b is the brightest LED, so the all-brightness slider
 // never reads 0 while a LED is on, and each bN is sent when the levels differ.
-void publishState() {
+// send false: only kept, for the helper to send in its place of the connect sequence.
+void publishState(bool send = true) {
   for (uint8_t i = 0; i < 4; i++) {
     leds[i] = hueColor(hue[i]);
     leds[i].nscale8_video(level[i] * 255 / 100);
@@ -126,7 +126,8 @@ void publishState() {
     if (!sameHue) n += snprintf(text + n, sizeof(text) - n, ";h%u=%u", i + 1, hue[i]);
     if (!sameLevel) n += snprintf(text + n, sizeof(text) - n, ";b%u=%u", i + 1, level[i]);
   }
-  io.signal("@$state", text);
+  if (send) device.state(text); // kept, and sent when connected
+  else device.setState(text);
   logLine("STATE ", text);
 }
 
@@ -156,25 +157,26 @@ void applyCommand(const char* c) {
 }
 
 void onReady() {
-  logLine("READY CID: ", io.cid);
+  logLine(io.resumed ? "READY same CID: " : "READY CID: ", io.cid);
   char rssi[8];
   snprintf(rssi, sizeof(rssi), "%d", WiFi.RSSI());
   logLine("RSSI dBm: ", rssi); // Below about -75 the link may stall.
-  io.subscribe("#search");
-  io.subscribe(groupChannel);
-  sendInfo();
-  publishState();
-  io.signal("#notify", io.cid);
+  io.subscribe(groupChannel); // members only, not a device group: the sketch handles it
+  device.onReady();           // subscribe "#search", $name, $ui, the last $state, "#notify"
+  logLine("STATE ", device.lastState());
 }
 void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
-  if (strcmp(tag, "#search") == 0) { io.signal("#notify", io.cid); return; }
-  if (type != IOSignal::TEXT || !payload || !size || !memchr(payload, 0, size)) return;
-  const char* text = (const char*)payload;
-  if (strcmp(tag, "@") == 0) {
-    logLine("COMMAND ", text);
-    applyCommand(text);
+  // "#search" and "?" are answered in command(); it returns only a command for this device.
+  const char* command = device.command(tag, type, payload, size);
+  if (command) {
+    logLine("COMMAND ", command);
+    applyCommand(command);
     publishState(); // Also for unknown commands, so the app stops waiting.
-  } else if (strcmp(tag, groupChannel) == 0 && (strcmp(text, "on") == 0 || strcmp(text, "off") == 0)) {
+    return;
+  }
+  if (strcmp(tag, groupChannel) != 0) return;
+  const char* text = iosignal::textPayload(type, payload, size);
+  if (text && (strcmp(text, "on") == 0 || strcmp(text, "off") == 0)) {
     logLine("GROUP ", text);
     setAll(text[1] == 'n');
     publishState();
@@ -194,7 +196,9 @@ void setup() {
   snprintf(groupChannel, sizeof(groupChannel), "#iris-g%u", groupId);
   makeInfo();
   nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) { makeInfo(); if (io.state == IO_READY) sendInfo(); });
+  nameSetting.onChange([](const char*) { makeInfo(); device.name(deviceName); }); // sent at once when connected
+  device.begin(deviceName, "t=iris.2");
+  publishState(false); // the state at start
   logLine("iris rgb start: ", deviceName);
   groupButton.attach(GROUP_BUTTON, INPUT_PULLUP); groupButton.interval(10); groupButton.setPressedState(LOW);
   selfButton.attach(SELF_BUTTON, INPUT_PULLUP); selfButton.interval(10); selfButton.setPressedState(LOW);

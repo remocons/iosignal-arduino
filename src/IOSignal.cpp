@@ -208,6 +208,7 @@ void IOSignal::loop()
       memcpy(cid, message + 1, len - 1);
       cid[len - 1] = 0;
       state = IO_READY;
+      resumed = _resume && (_resume[0] & RESUME_OK);
     }
     else
     {
@@ -232,6 +233,10 @@ void IOSignal::loop()
       uint8_t authPack[MetaSize_AUTH_REQ];
       size_t auth_len = auth_req(authPack, message, len);
       if (auth_len) send(authPack, auth_len);
+    }
+    else if (resumeHandler && resumeHandler(this, RESUME_HELLO, message, len))
+    {
+      // a resume login went out; CID_REQ follows its answer
     }
     else
     {
@@ -290,6 +295,7 @@ void IOSignal::loop()
 
   case Boho::MsgType::AUTH_RES:
   {
+    if (resumeHandler && resumeHandler(this, RESUME_AUTH_RES, message, len)) break;
     state = IO_AUTH_RES;
     if (verify_auth_res(message, len))
     {
@@ -310,6 +316,7 @@ void IOSignal::loop()
   }
 
   case Boho::MsgType::AUTH_FAIL:
+    if (resumeHandler && resumeHandler(this, RESUME_AUTH_FAIL, message, len)) break;
     isAuthorized = false;
     state = IO_AUTH_FAIL;
     logLine(IOS_HINT("[IOSignal] device key refused by %s:%u.", " Is the key registered on this server?"), _host ? _host : "", (unsigned)_port);
@@ -320,7 +327,8 @@ void IOSignal::loop()
     break;
 
   default:
-    // printHex("<unkonwn:", message , len );
+    // Capability messages, when the sketch called setCaps().
+    if (capsHandler) capsHandler(this, message, len);
     break;
   }
 
@@ -401,12 +409,127 @@ void IOSignal::setRxBuffer(size_t size)
 
 // CID_REQ carries the RX buffer size (uint32 little endian), so the server does not send larger
 // messages. Servers without this feature ignore the extra bytes.
+// With setCaps() the capabilities asked follow (uint32 little endian, 9 bytes in all); the server
+// answers with SERVER_CAPS before CID_RES. An older server ignores them and caps stays 0.
 void IOSignal::sendCidReq()
 {
   uint32_t size = cong._bufferSize;
   _buffer[0] = MsgType::CID_REQ;
   for (uint8_t i = 0; i < 4; i++) _buffer[1 + i] = (uint8_t)(size >> (8 * i));
-  send(_buffer, 5);
+  caps = 0;
+  if (!wantCaps) { send(_buffer, 5); return; }
+  _buffer[5] = wantCaps; // every capability this library knows is in the low byte
+  _buffer[6] = _buffer[7] = _buffer[8] = 0;
+  send(_buffer, 9);
+}
+
+void IOSignal::setCaps(uint32_t caps)
+{
+  wantCaps = (uint8_t)(caps & (CAP_SIGNAL_RESULT | CAP_SENDER | CAP_RX_SKIP_NOTICE | CAP_RESUME));
+  capsHandler = wantCaps ? handleCapsMessage : nullptr;
+  if ((wantCaps & CAP_RESUME) && !_resume) {
+    _resume = (uint8_t *)calloc(30, 1);
+    if (!_resume) wantCaps &= (uint8_t)~CAP_RESUME;
+  }
+  resumeHandler = (wantCaps & CAP_RESUME) ? handleResume : nullptr;
+  if (_resume && !(wantCaps & CAP_RESUME)) _resume[0] = 0;
+}
+
+// Taking the anonymous CID back after a reconnect: a login with the ID '?' + id + 0 and the key the
+// server gave (CID_KEY). The sketch sees no login state. A refusal (the server restarted, another
+// address, too late) is not an error: the key is dropped and a new CID asked on the same connection.
+bool IOSignal::handleResume(IOSignal *io, uint8_t step, uint8_t *message, uint32_t len)
+{
+  uint8_t *r = io->_resume;
+  if (step == RESUME_HELLO)
+  {
+    r[0] &= RESUME_HAS_KEY;
+    if (!(r[0] & RESUME_HAS_KEY) || io->useAuth) return false;
+    uint8_t id8[8];
+    id8[0] = '?';
+    memcpy(id8 + 1, r + 1, 6);
+    id8[7] = 0;
+    io->copy_id8(id8);
+    io->set_key((const char *)(r + 7));
+    uint8_t authPack[MetaSize_AUTH_REQ];
+    size_t size = io->auth_req(authPack, message, len);
+    if (!size) return false;
+    io->send(authPack, size);
+    r[0] |= RESUME_SENT;
+    return true;
+  }
+  if (!(r[0] & RESUME_SENT)) return false;
+  r[0] &= (uint8_t)~RESUME_SENT;
+  if (step == RESUME_AUTH_RES && io->verify_auth_res(message, len))
+  {
+    r[0] |= RESUME_OK;
+    io->sendCidReq();
+    return true;
+  }
+  // Refused, or not the server that gave the key: forget it.
+  memset(r, 0, 30);
+  io->clearAuth();
+  if (step == RESUME_AUTH_RES) { io->client->stop(); io->clear(); io->state = IO_CLOSED; return true; }
+  io->sendCidReq();
+  return true;
+}
+
+static uint32_t readU32(const uint8_t *p)
+{
+  return (uint32_t)p[0] | (uint32_t)p[1] << 8 | (uint32_t)p[2] << 16 | (uint32_t)p[3] << 24;
+}
+
+// message is the (decrypted) message in the receive buffer; it may be changed in place.
+void IOSignal::handleCapsMessage(IOSignal *io, uint8_t *message, uint32_t len)
+{
+  switch (message[0])
+  {
+  case MsgType::SERVER_CAPS: // [type][caps u32]
+    if (len >= 5) io->caps = message[1] & io->wantCaps;
+    break;
+
+  case MsgType::CID_KEY: // [type][id 6][key 22]
+    if (len != 29 || !io->_resume || io->useAuth) break;
+    memcpy(io->_resume + 1, message + 1, 28);
+    io->_resume[29] = 0;
+    io->_resume[0] |= RESUME_HAS_KEY;
+    break;
+
+  case MsgType::RX_SKIPPED: // [type][size u32]
+    if (len < 5) break;
+    io->rxSkippedSize = readU32(message + 1);
+#if !defined(__AVR__)
+    io->logLine(IOS_TEXT("[IOSignal] the server skipped a message of %u bytes: larger than the RX buffer."), (unsigned)io->rxSkippedSize);
+#endif
+    if (io->errorCallback) io->errorCallback(IO_ERR_RX_SKIPPED);
+    break;
+
+  case MsgType::SIGNAL_RES: // [type][mid u16][code u8][count u16]
+    if (len >= 6 && io->resultCallback)
+      io->resultCallback((uint16_t)(message[1] | (uint16_t)message[2] << 8), message[3],
+                         (uint16_t)(message[4] | (uint16_t)message[5] << 8));
+    break;
+
+  case MsgType::SIGNAL_FROM: // [type][fromLen][from][tagLen][tag][payloadType][payload]
+  {
+    if (len < 4 || (uint32_t)message[1] > len - 4) break;
+    const uint8_t fromLen = message[1];
+    const uint8_t tagLen = message[2 + fromLen];
+    if ((uint32_t)tagLen > len - 4 - fromLen) break;
+    const uint8_t payloadType = message[3 + fromLen + tagLen];
+    // The strings are ended in place, on the length and type bytes read above: no copy.
+    message[2 + fromLen] = 0;
+    message[3 + fromLen + tagLen] = 0;
+    if (io->messageCallback)
+    {
+      io->from = (const char *)message + 2;
+      io->messageCallback((char *)message + 3 + fromLen, payloadType, message + 4 + fromLen + tagLen,
+                          len - 4 - fromLen - tagLen);
+      io->from = "";
+    }
+    break;
+  }
+  }
 }
 
 
@@ -415,9 +538,9 @@ void IOSignal::write(const uint8_t *buffer, uint32_t size)
   this->client->write(buffer, size);
 }
 
-void IOSignal::send(const uint8_t *buffer, uint32_t size)
+bool IOSignal::send(const uint8_t *buffer, uint32_t size)
 {
-  if (!buffer || !size) return;
+  if (!buffer || !size) return false;
   if (!cong.send(buffer, size)) {
     // A write that did not go out means the connection is stalled (e.g. the socket waited
     // its full timeout) or gone. Drop it so loop() reconnects, instead of blocking on
@@ -425,32 +548,34 @@ void IOSignal::send(const uint8_t *buffer, uint32_t size)
     logLine(IOS_TEXT("[IOSignal] send failed: reconnecting."));
     if (client) client->stop();
     state = IO_CLOSED;
-    return;
+    return false;
   }
   if (buffer[0] != MsgType::PING && buffer[0] != MsgType::PONG) sentSinceAck = true;
+  return true;
 }
 
-void IOSignal::send_enc_mode(const uint8_t *buf, uint32_t bufSize)
+bool IOSignal::send_enc_mode(const uint8_t *buf, uint32_t bufSize)
 {
-  if (!buf || !bufSize || bufSize > (uint32_t)((size_t)-1) - MetaSize_ENC) return;
+  if (!buf || !bufSize || bufSize > (uint32_t)((size_t)-1) - MetaSize_ENC) return false;
   // useEncryption
   if (encMode == ENC_MODE::YES ||
       encMode == ENC_MODE::AUTO && isAuthorized)
   {
-    if (!isAuthorized) return;
+    if (!isAuthorized) return false;
     uint8_t *enc_buf = (uint8_t *)dynamic_alloc(bufSize + MetaSize_ENC);
     if (enc_buf == NULL)
-      return;
+      return false;
 
     uint32_t packSize = encrypt_session(enc_buf, buf, bufSize);
-    if (packSize) send(enc_buf, packSize);
+    const bool sent = packSize && send(enc_buf, packSize);
     free(enc_buf);
+    return sent;
     // ('<<  [ENC]')
   }
   else
   {
     // ('<<  [PLAIN]' )
-    send(buf, bufSize);
+    return send(buf, bufSize);
   }
 }
 
@@ -470,6 +595,15 @@ void IOSignal::pong()
 void IOSignal::login(const char *auth_id, const char *auth_key)
 {
   if (state != IO_SERVER_READY && state != IO_READY) return;
+  if (resumed)
+  {
+    // A resumed connection has used its login: log in on a new one (the next loop() connects).
+    auth(auth_id, auth_key);
+    if (_resume) memset(_resume, 0, 30);
+    close(MsgType::CLOSE);
+    client->stop();
+    return;
+  }
   // instance manual login.
   set_id8(auth_id);
   set_key(auth_key);
@@ -532,39 +666,39 @@ void IOSignal::sendTagPacket(uint8_t msgType, const char *tag)
     free(buf);
 }
 
-void IOSignal::signal2(const char *target, const char *topic, const char *data)
+bool IOSignal::signal2(const char *target, const char *topic, const char *data)
 {
   const size_t targetLen = strlen(target);
-  if (targetLen > 255) return;
+  if (targetLen > 255) return false;
   const size_t topicLen = strlen(topic);
-  if (topicLen > 255 - targetLen) return;
+  if (topicLen > 255 - targetLen) return false;
   char tag[targetLen + topicLen + 1];
   memcpy(tag, target, targetLen);
   memcpy(tag + targetLen, topic, topicLen);
   tag[targetLen + topicLen] = 0;
-  signal(tag, data);
+  return signal(tag, data);
 }
 
-void IOSignal::signal2(const char *target, const char *topic, const char *data1, const char *data2)
+bool IOSignal::signal2(const char *target, const char *topic, const char *data1, const char *data2)
 {
   const size_t targetLen = strlen(target);
-  if (targetLen > 255) return;
+  if (targetLen > 255) return false;
   const size_t topicLen = strlen(topic);
-  if (topicLen > 255 - targetLen) return;
+  if (topicLen > 255 - targetLen) return false;
   char tag[targetLen + topicLen + 1];
   memcpy(tag, target, targetLen);
   memcpy(tag + targetLen, topic, topicLen);
   tag[targetLen + topicLen] = 0;
-  signal(tag, data1, data2);
+  return signal(tag, data1, data2);
 }
 
 // signal : no payload
-void IOSignal::signal(const char *tag)
+bool IOSignal::signal(const char *tag)
 {
-  if ( state != IO_READY ) return;
+  if ( state != IO_READY ) return false;
   int tagLen = strlen(tag);
   if (tagLen > 255)
-    return;
+    return false;
 
   uint8_t *buf = NULL;
 
@@ -577,26 +711,27 @@ void IOSignal::signal(const char *tag)
   {
     buf = (uint8_t *)dynamic_alloc(3 + tagLen);
     if (buf == NULL)
-      return;
+      return false;
   }
 
   buf[0] = MsgType::SIGNAL;
   buf[1] = tagLen;
   memcpy(buf + 2, tag, tagLen); // The following byte stores the payload type.
   buf[2 + tagLen] = PAYLOAD_TYPE::EMPTY;
-  send_enc_mode(buf, 3 + tagLen);
+  const bool sent = send_enc_mode(buf, 3 + tagLen);
 
   if (!useDefaultBuffer)
     free(buf);
+  return sent;
 }
 
 // siganl : string payload.
-void IOSignal::signal(const char *tag, const char *data)
+bool IOSignal::signal(const char *tag, const char *data)
 {
-  if ( state != IO_READY ) return;
+  if ( state != IO_READY ) return false;
   int tagLen = strlen(tag);
   if (tagLen > 255)
-    return;
+    return false;
 
   uint32_t dataLen = strlen(data) + 1; // put null charactor
   uint8_t *buf = NULL;
@@ -610,7 +745,7 @@ void IOSignal::signal(const char *tag, const char *data)
   {
     buf = (uint8_t *)dynamic_alloc(3 + tagLen + dataLen);
     if (buf == NULL)
-      return;
+      return false;
   }
 
   buf[0] = MsgType::SIGNAL;
@@ -618,19 +753,20 @@ void IOSignal::signal(const char *tag, const char *data)
   strcpy((char *)buf + 2, tag);
   buf[2 + tagLen] = PAYLOAD_TYPE::TEXT;
   memcpy(buf + 3 + tagLen, data, dataLen);
-  send_enc_mode(buf, 3 + tagLen + dataLen);
+  const bool sent = send_enc_mode(buf, 3 + tagLen + dataLen);
 
   if (!useDefaultBuffer)
     free(buf);
+  return sent;
 }
 
 // MJSON inputs must not contain double quotes, backslashes or control bytes.
 // UTF-8 bytes are copied unchanged; no JSON escaping is performed.
-void IOSignal::signal(const char *tag, const char *data1, const char *data2)
+bool IOSignal::signal(const char *tag, const char *data1, const char *data2)
 {
-  if (state != IO_READY) return;
+  if (state != IO_READY) return false;
   const size_t tagLen = strlen(tag);
-  if (tagLen > 255) return;
+  if (tagLen > 255) return false;
 
   const size_t data1Len = strlen(data1);
   const size_t data2Len = strlen(data2);
@@ -639,11 +775,11 @@ void IOSignal::signal(const char *tag, const char *data1, const char *data2)
   // Check size_t arithmetic before allocation, including on 16-bit boards.
   const size_t fixedLen = 3 + tagLen + 7;
   if (data1Len > (size_t)-1 - fixedLen ||
-      data2Len > (size_t)-1 - fixedLen - data1Len) return;
+      data2Len > (size_t)-1 - fixedLen - data1Len) return false;
   const size_t packetLen = fixedLen + data1Len + data2Len;
   const bool useDefaultBuffer = packetLen <= DEFAULT_TX_BUF_SIZE;
   uint8_t *buf = useDefaultBuffer ? _buffer : (uint8_t *)dynamic_alloc(packetLen);
-  if (buf == NULL) return;
+  if (buf == NULL) return false;
 
   buf[0] = MsgType::SIGNAL;
   buf[1] = tagLen;
@@ -659,17 +795,18 @@ void IOSignal::signal(const char *tag, const char *data1, const char *data2)
   dest += data2Len;
   *dest++ = '"'; *dest = ']';
 
-  send_enc_mode(buf, packetLen);
+  const bool sent = send_enc_mode(buf, packetLen);
   if (!useDefaultBuffer) free(buf);
+  return sent;
 }
 
 // siganl : binary payload.
-void IOSignal::signal(const char *tag, const uint8_t *data, uint32_t dataLen)
+bool IOSignal::signal(const char *tag, const uint8_t *data, uint32_t dataLen)
 {
-  if ( state != IO_READY ) return;
+  if ( state != IO_READY ) return false;
   int tagLen = strlen(tag); // no count null char
   if (tagLen > 255)
-    return;
+    return false;
   uint8_t *buf = NULL;
 
   bool useDefaultBuffer = (3 + tagLen + dataLen) <= DEFAULT_TX_BUF_SIZE;
@@ -681,7 +818,7 @@ void IOSignal::signal(const char *tag, const uint8_t *data, uint32_t dataLen)
   {
     buf = (uint8_t *)dynamic_alloc(3 + tagLen + dataLen);
     if (buf == NULL)
-      return;
+      return false;
   }
 
   buf[0] = MsgType::SIGNAL;
@@ -691,55 +828,107 @@ void IOSignal::signal(const char *tag, const uint8_t *data, uint32_t dataLen)
  
 
   memcpy(buf + 3 + tagLen, data, dataLen);
-  send_enc_mode(buf, (3 + tagLen + dataLen));
+  const bool sent = send_enc_mode(buf, (3 + tagLen + dataLen));
 
   if (!useDefaultBuffer)
     free(buf);
+  return sent;
 }
 
-void IOSignal::signal2(const char *target, const char *topic, const uint8_t *data, uint32_t dataLen)
+bool IOSignal::signal2(const char *target, const char *topic, const uint8_t *data, uint32_t dataLen)
 {
-  if ( state != IO_READY ) return;
+  if ( state != IO_READY ) return false;
   const size_t targetLen = strlen(target);
-  if (targetLen > 255) return;
+  if (targetLen > 255) return false;
   const size_t topicLen = strlen(topic);
-  if (topicLen > 255 - targetLen) return;
+  if (topicLen > 255 - targetLen) return false;
   char tag[targetLen + topicLen + 1];
   memcpy(tag, target, targetLen);
   memcpy(tag + targetLen, topic, topicLen);
   tag[targetLen + topicLen] = 0;
-  signal(tag, data, dataLen);
+  return signal(tag, data, dataLen);
 }
 
-void IOSignal::signal_e2e(const char *tag, const uint8_t *data, uint32_t dataLen, const char *dataKey)
+bool IOSignal::signal_e2e(const char *tag, const uint8_t *data, uint32_t dataLen, const char *dataKey)
 {
-  if (state != IO_READY || !tag || !dataKey || !*dataKey || (!data && dataLen)) return;
+  if (state != IO_READY || !tag || !dataKey || !*dataKey || (!data && dataLen)) return false;
   const size_t tagLen = strlen(tag);
-  if (tagLen > 255) return;
+  if (tagLen > 255) return false;
   const bool encryptLink = encMode == ENC_MODE::YES || (encMode == ENC_MODE::AUTO && isAuthorized);
-  if (encryptLink && !isAuthorized) return;
+  if (encryptLink && !isAuthorized) return false;
   const size_t headerLen = 3 + tagLen;
   const size_t dataOffset = headerLen + (encryptLink ? MetaSize_ENC : 0);
-  if (dataLen > (uint32_t)((size_t)-1) - dataOffset - MetaSize_ENC_PACK) return;
+  if (dataLen > (uint32_t)((size_t)-1) - dataOffset - MetaSize_ENC_PACK) return false;
   uint8_t *buf = (uint8_t *)dynamic_alloc(dataOffset + MetaSize_ENC_PACK + dataLen);
-  if (!buf) return;
+  if (!buf) return false;
   uint8_t *header = buf;
   header[0] = MsgType::SIGNAL_E2E;
   header[1] = tagLen;
   memcpy(header + 2, tag, tagLen);
   header[2 + tagLen] = PAYLOAD_TYPE::BINARY;
   if (encryptLink) {
-    if (encrypt_session(buf, header, headerLen, Boho::MsgType::ENC_E2E) != dataOffset) { free(buf); return; }
+    if (encrypt_session(buf, header, headerLen, Boho::MsgType::ENC_E2E) != dataOffset) { free(buf); return false; }
   }
   const uint32_t size = encrypt_e2e(buf + dataOffset, data, dataLen, dataKey);
-  if (size) send(buf, dataOffset + size);
+  const bool sent = size && send(buf, dataOffset + size);
   free(buf);
+  return sent;
+}
+
+
+// [SIGNAL_REQ][mid u16] + a SIGNAL without its type byte. The server answers with SIGNAL_RES.
+uint16_t IOSignal::deliverPacket(const char *tag, uint8_t payloadType, const uint8_t *data, uint32_t dataLen)
+{
+  if (state != IO_READY || !(caps & CAP_SIGNAL_RESULT) || !tag || (!data && dataLen)) return 0;
+  const size_t tagLen = strlen(tag);
+  if (tagLen > 255) return 0;
+  const size_t headerLen = 5 + tagLen;
+  if (dataLen > (uint32_t)((size_t)-1) - headerLen) return 0;
+  const size_t packetLen = headerLen + dataLen;
+  const bool useDefaultBuffer = packetLen <= DEFAULT_TX_BUF_SIZE;
+  uint8_t *buf = useDefaultBuffer ? _buffer : (uint8_t *)dynamic_alloc(packetLen);
+  if (buf == NULL) return 0;
+
+  if (!++lastMid) lastMid = 1; // 0 means "not sent"
+  const uint16_t mid = lastMid;
+  buf[0] = MsgType::SIGNAL_REQ;
+  buf[1] = (uint8_t)mid;
+  buf[2] = (uint8_t)(mid >> 8);
+  buf[3] = tagLen;
+  memcpy(buf + 4, tag, tagLen);
+  buf[4 + tagLen] = payloadType;
+  if (dataLen) memcpy(buf + headerLen, data, dataLen);
+  const bool sent = send_enc_mode(buf, packetLen);
+  if (!useDefaultBuffer) free(buf);
+  return sent ? mid : 0;
+}
+
+uint16_t IOSignal::deliver(const char *tag)
+{
+  return deliverPacket(tag, PAYLOAD_TYPE::EMPTY, nullptr, 0);
+}
+
+// Text payload, with its NUL like signal(tag, text).
+uint16_t IOSignal::deliver(const char *tag, const char *data)
+{
+  if (!data) return 0;
+  return deliverPacket(tag, PAYLOAD_TYPE::TEXT, (const uint8_t *)data, strlen(data) + 1);
+}
+
+uint16_t IOSignal::deliver(const char *tag, const uint8_t *data, uint32_t dataLen)
+{
+  return deliverPacket(tag, PAYLOAD_TYPE::BINARY, data, dataLen);
 }
 
 
 void IOSignal::onMessage(void (*messageCallback)(char *, uint8_t, uint8_t *, size_t))
 {
   this->messageCallback = messageCallback;
+}
+
+void IOSignal::onResult(void (*resultCallback)(uint16_t, uint8_t, uint16_t))
+{
+  this->resultCallback = resultCallback;
 }
 
 void IOSignal::onReady(void (*readyCallback)(void))
@@ -775,6 +964,8 @@ void IOSignal::clear(void)
   cong.drop();
   cong.clear();
   isAuthorized = false;
+  caps = 0;
+  resumed = false;
 }
 
 
@@ -783,4 +974,5 @@ IOSignal::~IOSignal()
   if (_rx_buffer != nullptr) {
     free(_rx_buffer);
   }
+  if (_resume != nullptr) free(_resume);
 }

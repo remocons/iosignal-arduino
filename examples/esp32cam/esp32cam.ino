@@ -7,8 +7,8 @@
 #include "esp_camera.h"
 #include <IOSignal.h>
 #include <IOSignalConfig.h>
+#include <IOSignalDevice.h>
 #include <string.h>
-#include <IOSignalUi.h>
 
 const char* WIFI_SSID = "WIFI_SSID";
 const char* WIFI_PASS = "WIFI_PASS";
@@ -16,6 +16,7 @@ const char* WIFI_PASS = "WIFI_PASS";
 WiFiClient client;
 IOSignal io;
 IOSignalConfig config;
+IOSignalDevice device(io);  // the connect sequence, the search reply, "?" and the text check
 
 // $name, the device name and its app tab ("name:category"): board setting 'name'. Empty uses the sketch's
 // default; without ':' there is no category (미분류). A change is sent at once.
@@ -29,18 +30,16 @@ bool sending = false;     // on/off from the app; every boot starts with sending
 bool cameraReady = false;
 unsigned long lastShot = 0;
 
-void sendInfo() {
-  // $name "name:category" (the board setting 'name'), $ui the type or the buttons (device rules v2).
-  char name[64];
-  iosignal::formatNameSetting(name, sizeof(name), nameSetting.value(), "ESP32-CAM");
-  io.signal("@$name", name);
-  io.signal("@$ui", "t=camera.1");
-}
+// $name "name:category" from the board setting 'name'. The helper keeps the pointer.
+char nameText[iosignal::NAME_BYTES + 1];
+void makeName() { iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "ESP32-CAM"); }
 
-void publishState() {
+// send false: only kept, for the helper to send in its place of the connect sequence.
+void publishState(bool send = true) {
   char text[40];
   snprintf(text, sizeof(text), "on=%c;interval=%ld", sending ? '1' : '0', interval.toInt());
-  io.signal("@$state", text);
+  if (send) device.state(text);  // kept, and sent when connected
+  else device.setState(text);
 }
 
 // ====== ESP32-CAM (AI Thinker) pins ======
@@ -105,19 +104,13 @@ void sendPicture() {
 void onReady() {
   Serial.print("READY CID: ");
   Serial.println(io.cid);
-  io.subscribe("#search");
-  sendInfo();
-  publishState();
-  io.signal("#notify", io.cid);
+  device.onReady();  // subscribe "#search", $name, $ui, $state, "#notify"
 }
 
 void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
-  if (strcmp(tag, "#search") == 0) {
-    io.signal("#notify", io.cid);
-    return;
-  }
-  if (strcmp(tag, "@") != 0 || type != IOSignal::TEXT || !payload || !size || !memchr(payload, 0, size)) return;
-  const char* command = (const char*)payload;
+  // "#search" and "?" are answered in command(); it returns only a command for this device.
+  const char* command = device.command(tag, type, payload, size);
+  if (!command) return;
   if (strcmp(command, "on") == 0) sending = true;
   else if (strcmp(command, "off") == 0) sending = false;
   else if (strcmp(command, "toggle") == 0) sending = !sending;
@@ -130,13 +123,16 @@ void setup() {
   // Wi-Fi, server and device key: set over USB, or the sketch values.
   config.begin(Serial, "ESP32-CAM", WIFI_SSID, WIFI_PASS);
   nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) { if (io.state == IO_READY) sendInfo(); });
+  nameSetting.onChange([](const char*) { makeName(); device.name(nameText); });  // sent at once when connected
   e2eKey.maxLength(64);
   e2eKey.onChange([](const char*) {});  // read for each picture: no restart needed
   interval.range(100, 60000);
-  interval.onChange([](const char*) { if (io.state == IO_READY) publishState(); });
+  interval.onChange([](const char*) { publishState(); });
   config.setServer("io.iosignal.net", 55488);
   config.printServer();
+  makeName();
+  device.begin(nameText, "t=camera.1");  // $name and $ui: the official type
+  publishState(false);                   // the state at start
 
   cameraReady = cameraSetup();
   if (!cameraReady) Serial.println("Camera init failed: no pictures (board settings still work)");

@@ -11,9 +11,11 @@
 #include <FastLED.h>
 #include <IOSignal.h>
 #include <IOSignalConfig.h>
+// This board's $state holds the target and both settings: more than the helper's default 160 bytes.
+#define IOSIGNAL_DEVICE_STATE_MAX 200
+#include <IOSignalDevice.h>
 #include <IOSignalButtons.h>
 #include <string.h>
-#include <IOSignalUi.h>
 
 // USB serial blocks when the cable is in but no monitor reads it.
 // Skip a log line when it does not fit, so buttons and commands stay responsive.
@@ -29,6 +31,7 @@ const uint8_t DATA_PIN = 4, STATUS_LED = 8;
 WiFiClient client;
 IOSignal io;
 IOSignalConfig config;
+IOSignalDevice device(io);  // the connect sequence, the search reply, "?" and the text check
 // $name, the device name and its app tab ("name:category"): board setting 'name'. Empty uses the sketch's
 // default; without ':' there is no category (미분류). A change is sent at once.
 IOSignalSetting nameSetting(config, "name", "Name & category (name:category)", "Iris Button Control:HOME");
@@ -39,13 +42,9 @@ const IOSignalButtons::Button BUTTONS[] = { { 1, &b1 }, { 2, &b2 } };
 IOSignalButtons buttons(io, target, BUTTONS, 2);
 CRGB leds[4];
 
-void sendInfo() {
-  // $name "name:category" (the board setting 'name'), $ui the type or the buttons (device rules v2).
-  char name[64];
-  iosignal::formatNameSetting(name, sizeof(name), nameSetting.value(), "Iris Button Control");
-  io.signal("@$name", name);
-  io.signal("@$ui", "b1,b2");
-}
+// $name "name:category" from the board setting 'name'. The helper keeps the pointer.
+char nameText[iosignal::NAME_BYTES + 1];
+void makeName() { iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "Iris Button Control"); }
 
 // The target's first four channel keys on the four LEDs; all dark while its state is unknown.
 void showTarget() {
@@ -62,12 +61,13 @@ void showTarget() {
 }
 
 // target=?k3vd;link=1;b1=;b2=r3 (link: the target's state is known; a bad setting shows as ?).
-void publishState() {
-  if (io.state != IO_READY) return;
-  char text[200];
+// send false: only kept, for the helper to send in its place of the connect sequence.
+void publishState(bool send = true) {
+  char text[IOSIGNAL_DEVICE_STATE_MAX + 1];
   snprintf(text, sizeof(text), "target=%s;link=%c;b1=%s;b2=%s", buttons.target(), buttons.state() ? '1' : '0',
            buttons.valid(0) ? b1.value() : "?", buttons.valid(1) ? b2.value() : "?");
-  io.signal("@$state", text);
+  if (send) device.state(text);  // kept, and sent when connected
+  else device.setState(text);
 }
 
 void changed() {
@@ -77,18 +77,16 @@ void changed() {
 
 void onReady() {
   logLine("READY CID: ", io.cid);
-  io.subscribe("#search");
-  sendInfo();
-  publishState();
-  io.signal("#notify", io.cid);
-  buttons.onReady();
+  publishState(false);
+  device.onReady();   // subscribe "#search", $name, $ui, $state, "#notify"
+  buttons.onReady();  // the targets' states
 }
 
 void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
-  if (strcmp(tag, "#search") == 0) { io.signal("#notify", io.cid); return; }
   if (buttons.onMessage(tag, type, payload, size)) return;  // a target's state (changed() follows)
-  if (strcmp(tag, "@") != 0 || type != IOSignal::TEXT || !payload || !size || !memchr(payload, 0, size)) return;
-  const char* text = (const char*)payload;
+  // "#search" and "?" are answered in command(); it returns only a command for this board.
+  const char* text = device.command(tag, type, payload, size);
+  if (!text) return;
   logLine("CMD ", text);
   buttons.command(text);  // b1, b2 (press), b1=..., b2=..., target=...
   publishState();         // also for unknown commands, so the app stops waiting
@@ -104,15 +102,18 @@ void setup() {
   // Wi-Fi, server and device key: set over USB, or the sketch values.
   config.begin(Serial, "Iris Button Control", WIFI_SSID, WIFI_PASS);
   nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) { if (io.state == IO_READY) sendInfo(); });
+  nameSetting.onChange([](const char*) { makeName(); device.name(nameText); });  // sent at once when connected
   config.setServer("io.iosignal.net", 55488);
   config.printServer();
+  makeName();
+  device.begin(nameText, "b1,b2");  // $name and $ui: the card's buttons press button 1 and 2
   WiFi.setSleep(false);                // Power save delays incoming signals by 100-800 ms.
 
   buttons.onLog([](const char* line) { logLine(line); });
   buttons.onChange(changed);
   buttons.begin();
   logLine("TARGET ", buttons.target());
+  publishState(false);  // the state at start
 
   io.setRxBuffer(512);  // the targets' states
   io.setLog([](const char* line) { logLine(line); });

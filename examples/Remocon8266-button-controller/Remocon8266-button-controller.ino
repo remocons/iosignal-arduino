@@ -36,7 +36,7 @@
 #include <U8g2lib.h>
 #include <Wire.h>
 #include <string.h>
-#include <IOSignalUi.h>
+#include <IOSignalDevice.h>
 
 // Wi-Fi values (and an optional device key) can go in _secrets.h next to this sketch,
 // which keeps them out of version control. Leave the placeholders to use the Wi-Fi set over USB.
@@ -76,16 +76,11 @@ const char* devicePanel =
 WiFiClient client;
 IOSignal io;
 IOSignalConfig config;
+IOSignalDevice device(io);  // the connect sequence, the search reply, "?" and the text check
 // $name, the device name and its app tab ("name:category"): board setting 'name'. Empty uses the sketch's
 // default; without ':' there is no category (미분류). A change is sent at once.
 IOSignalSetting nameSetting(config, "name", "Name & category (name:category)", "Relay Control:HOME");
-void sendInfo() {
-  // $name "name:category" (the board setting 'name'), $ui the type or the buttons (device rules v2).
-  char name[64];
-  iosignal::formatNameSetting(name, sizeof(name), nameSetting.value(), "Relay Control");
-  io.signal("@$name", name);
-  io.signal("@$ui", "p=1;b=r1,r2,r3,r4,all");
-}
+char nameText[64];  // $name as sent: the board setting 'name', formatted
 // The relay board's CID: a setting the browser shows and changes, and a remote command may change.
 IOSignalSetting targetSetting(config, "target", "Target CID", DEFAULT_TARGET, IOSignalSetting::CID, IOSignalSetting::REMOTE);
 // What each button does (empty: relay 1-4 toggles, and "all" for the D6 button). See IOSignalBinding.h.
@@ -170,12 +165,13 @@ void showState() {
 }
 
 // The controller's own state for its card: target=the-cid;relays=0100;link=1
-void publishState() {
-  if (io.state != IO_READY) return;
+// send false: only kept, for the helper to send in its place of the connect sequence.
+void publishState(bool send = true) {
   char states[5], text[48];
   relayStates(states);
   snprintf(text, sizeof(text), "target=%s;relays=%s;link=%c", buttons.target(), states, buttons.state() ? '1' : '0');
-  io.signal("@$state", text);
+  if (send) device.state(text);  // kept, and sent when connected
+  else device.setState(text);
 }
 
 // A target state arrived or a setting changed (card, CLI or browser).
@@ -187,31 +183,26 @@ void changed() {
 void onReady() {
   Serial.print("onReady cid: ");
   Serial.println(io.cid);
-  io.subscribe("#search");
-  io.signal("@$panel", devicePanel); // Before the info, so it is kept when the app sees p=1.
-  sendInfo();
-  publishState();
-  io.signal("#notify", io.cid);
+  publishState(false);
+  device.onReady();  // subscribe "#search", $panel (before $ui, so it is kept when the app sees p=1), $name, $ui, $state, "#notify"
   buttons.onReady(); // watches the target's $state: the server sends the kept one at once
   showState();
 }
 
 void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
-  if (strcmp(tag, "#search") == 0) { io.signal("#notify", io.cid); return; }
   if (buttons.onMessage(tag, type, payload, size)) return;  // the target's state (changed() follows)
-  if (type != IOSignal::TEXT || !payload || !size || !memchr(payload, 0, size)) return;
-  const char* text = (const char*)payload;
+  // "#search" and "?" are answered in command(); it returns only a command for this device.
+  const char* text = device.command(tag, type, payload, size);
+  if (!text) return;
 
   // Commands to this controller: target=<cid>, b1-b5 (press) or b1=... (a button's setting),
   // and the card's r1-r4 and all, which toggle on the target. Every command gets the state as a reply.
-  if (strcmp(tag, "@") == 0) {
-    Serial.print("CMD ");
-    Serial.println(text);
-    if (!buttons.command(text) && (strcmp(text, "all") == 0 || (text[0] == 'r' && text[1] >= '1' && text[1] <= '4' && !text[2]))) {
-      buttons.run(text);
-    }
-    publishState();
+  Serial.print("CMD ");
+  Serial.println(text);
+  if (!buttons.command(text) && (strcmp(text, "all") == 0 || (text[0] == 'r' && text[1] >= '1' && text[1] <= '4' && !text[2]))) {
+    buttons.run(text);
   }
+  publishState();
 }
 
 void setup() {
@@ -225,13 +216,20 @@ void setup() {
   // Stored Wi-Fi (set over USB), or the sketch values when they are not the placeholders.
   config.begin(Serial, "Relay Control", WIFI_SSID, WIFI_PASS);
   nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) { if (io.state == IO_READY) sendInfo(); });
+  nameSetting.onChange([](const char*) {
+    iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "Relay Control");
+    device.name(nameText);  // sent at once when connected
+  });
   config.setServer("io.iosignal.net", 55488);
 #ifdef SECRET_ID_KEY
   config.setKey(SECRET_ID_KEY);
 #endif
   config.printServer();
   moveOldTarget();
+  // $name "name:category" (the board setting 'name') and $ui; the helper sends them on ready.
+  iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "Relay Control");
+  device.begin(nameText, "p=1;b=r1,r2,r3,r4,all");
+  device.panel(devicePanel);
   buttons.onLog([](const char* line) { Serial.println(line); });
   buttons.onChange(changed);
   buttons.begin();

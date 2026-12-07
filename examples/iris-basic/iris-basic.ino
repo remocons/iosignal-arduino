@@ -5,8 +5,8 @@
 #include <IOSignal.h>
 #include <IOSignalConfig.h>
 #include <Bounce2.h>
+#include <IOSignalDevice.h>
 #include <string.h>
-#include <IOSignalUi.h>
 // USB serial blocks when the cable is in but no monitor reads it.
 // Skip a log line when it does not fit, so buttons and commands stay responsive.
 void logLine(const char* a, const char* b) {
@@ -31,17 +31,17 @@ IOSignalConfig config;
 // $name, the device name and its app tab ("name:category"): board setting 'name'. Empty uses the sketch's
 // default; without ':' there is no category (미분류). A change is sent at once.
 IOSignalSetting nameSetting(config, "name", "Name & category (name:category)", "Iris Basic:HOME");
-void sendInfo() {
-  // $name "name:category" (the board setting 'name'), $ui the type or the buttons (device rules v2).
-  char name[64];
-  iosignal::formatNameSetting(name, sizeof(name), nameSetting.value(), "Iris Basic");
-  io.signal("@$name", name);
-  io.signal("@$ui", "t=switch4.1");
-}
+IOSignalDevice device(io); // the connect sequence, the search reply, "?" and the text check
+// $name "name:category" from the board setting 'name'. The helper keeps the pointer.
+char nameText[iosignal::NAME_BYTES + 1];
+void makeName() { iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "Iris Basic"); }
 void connectNetwork() {
   config.begin(Serial, "Iris Basic", WIFI_SSID, WIFI_PASS);
   nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) { if (io.state == IO_READY) sendInfo(); });
+  nameSetting.onChange([](const char*) { makeName(); device.name(nameText); }); // sent at once when connected
+  makeName();
+  device.begin(nameText, "t=switch4.1");     // $name and $ui: the official type
+  device.setState("s1=0;s2=0;s3=0;s4=0");    // the state at start
   config.setServer("io.iosignal.net", 55488);
 #ifdef SECRET_ID_KEY
   config.setKey(SECRET_ID_KEY); // optional key (id.key) from _secrets.h; one set over USB wins
@@ -76,21 +76,19 @@ void publishState() {
   FastLED.show();
   char text[24];
   snprintf(text, sizeof(text), "s1=%c;s2=%c;s3=%c;s4=%c", states[0], states[1], states[2], states[3]);
-  io.signal("@$state", text);
+  device.state(text); // kept, and sent when connected
   logLine("STATE ", text);
 }
 void onReady() {
   logLine("READY CID: ", io.cid);
-  io.subscribe("#search");
-  sendInfo();
-  publishState();
-  io.signal("#notify", io.cid);
+  device.onReady(); // subscribe "#search", $name, $ui, the last $state, "#notify"
+  logLine("STATE ", device.lastState());
 }
 void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
-  if (strcmp(tag, "#search") == 0) { io.signal("#notify", io.cid); return; }
-  if (strcmp(tag, "@") != 0 || type != IOSignal::TEXT || !payload || !size || !memchr(payload, 0, size)) return;
+  // "#search" and "?" are answered in command(); it returns only a command for this device.
+  const char* c = device.command(tag, type, payload, size);
+  if (!c) return;
   // s1=1 sets one LED, all=1 / all=0 all four (device rules). Unknown commands still get the current state.
-  const char* c = (const char*)payload;
   logLine("COMMAND ", c);
   if (c[0] == 's' && c[1] >= '1' && c[1] <= '4' && c[2] == '=' && (c[3] == '0' || c[3] == '1') && !c[4])
     states[c[1] - '1'] = c[3];

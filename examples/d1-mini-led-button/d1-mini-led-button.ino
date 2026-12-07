@@ -21,7 +21,7 @@
 #include <IOSignalConfig.h>
 #include <string.h>
 #include <Bounce2.h>
-#include <IOSignalUi.h>
+#include <IOSignalDevice.h>
 #define BUTTON_PIN    14
 #define BUILTIN_LED   2
 
@@ -29,28 +29,23 @@ Bounce2::Button aBtn = Bounce2::Button();
 IOSignalConfig config;
 WiFiClient client;
 IOSignal io;
+IOSignalDevice device(io);  // the connect sequence, the search reply, "?" and the text check
 // $name, the device name and its app tab ("name:category"): board setting 'name'. Empty uses the sketch's
 // default; without ':' there is no category (미분류). A change is sent at once.
 IOSignalSetting nameSetting(config, "name", "Name & category (name:category)", "D1-mini:HOME");
-void sendInfo() {
-  // $name "name:category" (the board setting 'name'), $ui the type or the buttons (device rules v2).
-  char name[64];
-  iosignal::formatNameSetting(name, sizeof(name), nameSetting.value(), "D1-mini");
-  io.signal("@$name", name);
-  io.signal("@$ui", "t=light.1");
-}
+char nameText[64];  // $name as sent: the board setting 'name', formatted
 
-
-void publishState() { io.signal("@$state", digitalRead(BUILTIN_LED) == LOW ? "on=1" : "on=0"); }
+// Kept by the helper (for "?" and a reconnect) and sent when connected.
+void publishState() { device.state(digitalRead(BUILTIN_LED) == LOW ? "on=1" : "on=0"); }
 
 void deviceOn(){
   digitalWrite(BUILTIN_LED, LOW);
-  io.signal("@$state", "on=1" );
+  device.state("on=1");
 }
 
 void deviceOff(){
   digitalWrite(BUILTIN_LED, HIGH);
-  io.signal("@$state", "on=0" );
+  device.state("on=0");
 }
 
 void deviceToggle(){
@@ -78,9 +73,16 @@ void setup() {
   // Wi-Fi, server and device key: set over USB, or the sketch values.
   config.begin( Serial, "D1-mini", "WIFI_SSID", "WIFI_PASS" );
   nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) { if (io.state == IO_READY) sendInfo(); });
+  nameSetting.onChange([](const char*) {
+    iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "D1-mini");
+    device.name(nameText);  // sent at once when connected
+  });
   config.setServer( "io.iosignal.net", 55488 );
   config.printServer();
+  // $name "name:category" (the board setting 'name') and $ui; the helper sends them on ready.
+  iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "D1-mini");
+  device.begin(nameText, "t=light.1");
+  device.setState("on=0");  // the first $state goes out on ready
   io.setRxBuffer( 200 );
   io.setLog( [](const char* line) { Serial.println(line); } );
   io.onReady( &onReady );
@@ -105,11 +107,7 @@ void onReady()
 {
   Serial.print("onReady cid: ");
   Serial.println( io.cid );
-  io.subscribe("#search");
-  sendInfo();
-  publishState();
-  io.signal("#notify", io.cid);
-  
+  device.onReady(); // subscribe "#search", $name, $ui, $state, "#notify"
 }
 
 void onMessage( char *tag, uint8_t payloadType, uint8_t* payload, size_t payloadSize)
@@ -122,29 +120,23 @@ void onMessage( char *tag, uint8_t payloadType, uint8_t* payload, size_t payload
   Serial.print(" size: " );
   Serial.println( payloadSize );
 
-  if( payloadType == IOSignal::PAYLOAD_TYPE::TEXT && payload && payloadSize && memchr(payload, 0, payloadSize) ){
+  if( iosignal::textPayload(payloadType, payload, payloadSize) ){
     Serial.print("string payload: " );
     Serial.println( (char *)payload  );
   }
 
-  if( strcmp(tag, "#search") == 0){
-    io.signal( "#notify", io.cid );
-  }
+  // "#search" and "?" are answered in command(); it returns only a command for this device
+  // (non-text and unterminated payloads are dropped there).
+  const char *command = device.command(tag, payloadType, payload, payloadSize);
+  if (!command) return;
 
-  // Ignore non-text or unterminated payloads before using string APIs.
-  if (payloadType != IOSignal::PAYLOAD_TYPE::TEXT || !payload ||
-      !payloadSize || !memchr(payload, 0, payloadSize)) return;
-
-  if( strcmp(tag, "@") == 0){
-    if( strcmp((char *)payload, "on") == 0){
-      deviceOn();
-    }else if( strcmp((char *)payload, "off") == 0){
-      deviceOff();
-    }else if( strcmp((char *)payload, "toggle") == 0){
-      deviceToggle();
-    } else {
-      publishState(); // Unknown commands still get a reply.
-    }
+  if( strcmp(command, "on") == 0){
+    deviceOn();
+  }else if( strcmp(command, "off") == 0){
+    deviceOff();
+  }else if( strcmp(command, "toggle") == 0){
+    deviceToggle();
+  } else {
+    publishState(); // Unknown commands still get a reply.
   }
-      
 }

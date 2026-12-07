@@ -34,7 +34,7 @@
 #include <IOSignal.h>
 #include <IOSignalConfig.h>
 #include <IOSignalButtons.h>
-#include <IOSignalUi.h>
+#include <IOSignalDevice.h>
 #include <string.h>
 
 #define BUTTON_PIN   2   // the button connects it to GND; HIGH at boot through the pull-up
@@ -45,6 +45,7 @@
 WiFiClient client;
 IOSignal io;
 IOSignalConfig config;
+IOSignalDevice device(io);  // the connect sequence, the search reply, "?" and the text check
 // $name, the device name and its app tab ("name:category"): board setting 'name'. Empty uses the sketch's
 // default; without ':' there is no category (미분류). A change is sent at once.
 IOSignalSetting nameSetting(config, "name", "Name & category (name:category)", "ESP01 Button:HOME");
@@ -54,13 +55,7 @@ IOSignalSetting b1(config, "b1", "Button (empty: all on/off)", "", IOSignalSetti
 const IOSignalButtons::Button BUTTONS[] = { { BUTTON_PIN, &b1 } };
 IOSignalButtons buttons(io, target, BUTTONS, 1);
 
-void sendInfo() {
-  // $name "name:category" (the board setting 'name'), $ui the type or the buttons (device rules v2).
-  char name[64];
-  iosignal::formatNameSetting(name, sizeof(name), nameSetting.value(), "ESP01 Button");
-  io.signal("@$name", name);
-  io.signal("@$ui", "b1");
-}
+char nameText[64];  // $name as sent: the board setting 'name', formatted
 
 // Whether the target is "on": the key b1 names, or for the default and "all" any channel (r1, s1, ...),
 // or the "on" key of a target without channels (a light, a fan).
@@ -76,30 +71,31 @@ bool targetOn() {
 }
 
 // The controller's own state: target=?k3vd;link=1;on=1;b1=s1 (link: the target's state is known).
-void publishState() {
-  if (io.state != IO_READY) return;
+// send false: only kept, for the helper to send in its place of the connect sequence.
+void publishState(bool send = true) {
   char text[160];
   snprintf(text, sizeof(text), "target=%s;link=%c;on=%c;b1=%s", buttons.target(), buttons.state() ? '1' : '0',
            targetOn() ? '1' : '0', buttons.valid(0) ? b1.value() : "?");
-  io.signal("@$state", text);
+  if (send) device.state(text);  // kept, and sent when connected
+  else device.setState(text);
 }
+
+void stateChanged() { publishState(); }
 
 void onReady() {
   Serial.print("READY CID: ");
   Serial.println(io.cid);
-  io.subscribe("#search");
-  sendInfo();
-  publishState();
-  io.signal("#notify", io.cid);
+  publishState(false);
+  device.onReady();   // subscribe "#search", $name, $ui, $state, "#notify"
   buttons.onReady();
 }
 
 void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
-  if (strcmp(tag, "#search") == 0) { io.signal("#notify", io.cid); return; }
   if (buttons.onMessage(tag, type, payload, size)) return;  // a target's state (onChange publishes)
-  if (strcmp(tag, "@") != 0 || type != IOSignal::TEXT || !payload || !size || !memchr(payload, 0, size)) return;
-  buttons.command((const char*)payload);  // b1 (press), b1=..., target=...
-  publishState();                          // also for unknown commands, so the app stops waiting
+  const char* command = device.command(tag, type, payload, size);
+  if (!command) return;      // "#search" and "?" are answered by the helper
+  buttons.command(command);  // b1 (press), b1=..., target=...
+  publishState();            // also for unknown commands, so the app stops waiting
 }
 
 void setup() {
@@ -107,11 +103,18 @@ void setup() {
   // Wi-Fi, server and device key: stored over USB, or the sketch values.
   config.begin(Serial, "ESP01 Button", WIFI_SSID, WIFI_PASS);
   nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) { if (io.state == IO_READY) sendInfo(); });
+  nameSetting.onChange([](const char*) {
+    iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "ESP01 Button");
+    device.name(nameText);  // sent at once when connected
+  });
   config.setServer("io.iosignal.net", 55488);
   config.printServer();
 
-  buttons.onChange(publishState);
+  // $name "name:category" (the board setting 'name') and $ui; the helper sends them on ready.
+  iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "ESP01 Button");
+  device.begin(nameText, "b1");
+
+  buttons.onChange(stateChanged);
   buttons.onLog([](const char* line) { Serial.println(line); });
   buttons.begin();  // GPIO2 becomes an input with a pull-up
   Serial.print("TARGET ");
