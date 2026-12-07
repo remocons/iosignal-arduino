@@ -112,7 +112,7 @@ Parts, wiring, steps, browser firmware install and board settings for each examp
 
 Web apps such as [remocon.kr](https://remocon.kr/) find the device examples and show each as a card. The rules for announcing the name (`$name`), screen (`$ui`) and state (`$state`) are in [Building a device (app.iosignal.net compatible)](https://docs.iosignal.net/en/docs/arduino/iosignal-device). The examples share these helper headers:
 
-- `IOSignalDevice.h`: the connect sequence, search reply, state and momentary events of a device that apps find and control (every board, 10.17.0).
+- `IOSignalDevice.h`: the connect sequence, search reply, state and momentary events of a device that apps find and control (every board, 10.18.0).
 - `IOSignalUi.h`: builds and reads `$name` (`name:category`) and `$ui` (`formatName()`, `formatNameSetting()`, `nameOf()`, `categoryOf()`, `isExtendedUi()`).
 - `IOSignalBinding.h`, `IOSignalButtons.h`: what each controller button does comes from board settings (`b1` to `b7`); the controller subscribes to the target's state and toggles it (ESP32, ESP8266).
 
@@ -150,9 +150,9 @@ Boho, which handles login and encryption, is in `src/Boho.cpp` and `src/BohoAsco
 
 ## Changes by version
 
-### 10.17.0
+### 10.18.0
 
-Every new feature is optional: a sketch that does not call it connects as with 10.4.1. The `setCaps()` features are on only when the server agrees (IOSignal JavaScript 10.17.0 or later); with an older server they stay off and everything else works.
+Every new feature is optional: a sketch that does not call it connects as with 10.4.1. The `setCaps()` features are on only when the server agrees (IOSignal JavaScript 10.18.0 or later); with an older server they stay off and everything else works.
 
 - **Device helper `IOSignalDevice.h`:** the connect sequence, the `#search` reply, the state question `?` and the check of received values. The device and group examples use it.
 - **Momentary events:** put `e=1` into `$ui` and call `device.event("press", "b1")` to send `press=b1;n=0` on `<cid>@event`. The number goes up with every event, so two presses of one button are told apart. Read them with `iosignal::parseEvent()`.

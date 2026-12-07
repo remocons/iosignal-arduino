@@ -112,7 +112,7 @@ void loop() {
 
 장치 예제는 [remocon.kr](https://remocon.kr/) 같은 웹앱이 찾아 카드로 보여 주고 제어합니다. 이름(`$name`), 화면(`$ui`), 상태(`$state`)를 알리는 규칙은 [장치 만들기 (app.iosignal.net 호환)](https://docs.iosignal.net/docs/arduino/iosignal-device)에 있습니다. 예제들이 함께 쓰는 도우미 헤더는 다음과 같습니다.
 
-- `IOSignalDevice.h`: 앱이 찾고 제어하는 장치의 접속 순서, 검색 응답, 상태 보내기, 순간 사건(모든 보드, 10.17.0).
+- `IOSignalDevice.h`: 앱이 찾고 제어하는 장치의 접속 순서, 검색 응답, 상태 보내기, 순간 사건(모든 보드, 10.18.0).
 - `IOSignalUi.h`: `$name`(`이름:분류`)과 `$ui` 만들기·읽기(`formatName()`, `formatNameSetting()`, `nameOf()`, `categoryOf()`, `isExtendedUi()`).
 - `IOSignalBinding.h`, `IOSignalButtons.h`: 제어기 버튼마다 할 일을 보드 설정(`b1`~`b7`)으로 정하고, 대상 장치의 상태를 구독해 토글합니다(ESP32·ESP8266).
 
@@ -150,9 +150,9 @@ void loop() {
 
 ## 버전별 변경 사항
 
-### 10.17.0
+### 10.18.0
 
-새 기능은 모두 선택입니다. 부르지 않는 스케치는 10.4.1과 같은 방식으로 접속합니다. `setCaps()` 기능은 IOSignal JavaScript 10.17.0 이상의 서버가 동의할 때만 켜지고, 예전 서버에서는 꺼진 채 나머지가 그대로 동작합니다.
+새 기능은 모두 선택입니다. 부르지 않는 스케치는 10.4.1과 같은 방식으로 접속합니다. `setCaps()` 기능은 IOSignal JavaScript 10.18.0 이상의 서버가 동의할 때만 켜지고, 예전 서버에서는 꺼진 채 나머지가 그대로 동작합니다.
 
 - **장치 도우미 `IOSignalDevice.h`:** 접속 순서, `#search` 응답, 상태 묻기 `?`, 수신 값 검사를 대신합니다. 장치와 그룹 예제가 이 도우미를 씁니다.
 - **순간 사건:** `$ui`에 `e=1`을 넣고 `device.event("press", "b1")`을 부르면 `<cid>@event`로 `press=b1;n=0`을 보냅니다. 번호가 하나씩 올라가 같은 버튼을 두 번 눌러도 구별됩니다. 읽을 때는 `iosignal::parseEvent()`.
