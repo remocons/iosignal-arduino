@@ -11,24 +11,24 @@
  *  The board is a card in the web app too: its "scan" button searches again.
  *  See the schematic PDF in this folder.
  *
- *  Wi-Fi: upload, then set it over USB on https://arduino.iosignal.net/wifi/ (the board keeps it),
- *  or write it in the sketch.
+ *  Write your Wi-Fi in WIFI_SSID and WIFI_PASS below, then upload.
+ *  web-setup/ holds the version that is set from a browser over USB (README.md: the differences).
  *
  *  [kr] #search로 주변(같은 공유기) 장치를 찾아 OLED에 목록으로 보여 주고, 버튼으로 골라
  *       CID·이름·분류·타입·상태 같은 세부 정보를 봅니다. 왼쪽 버튼은 다시 찾기/뒤로입니다.
+ *       WIFI_SSID, WIFI_PASS에 공유기 정보를 쓰고 업로드하세요.
  *
  *  Taeo Lee <sixgen@gmail.com>
  *  https://github.com/remocons/iosignal-arduino
  *  MIT License
  */
 
+#include <ESP8266WiFi.h>
 #include <IOSignal.h>
-#include <IOSignalConfig.h>
 #include <string.h>
 #include <Bounce2.h>
 #include <U8g2lib.h>
 #include <Wire.h>
-#include <IOSignalDevice.h>
 
 // Buttons
 #define BTN_UP     16   // D0  SW1 *EXTERNAL HARDWARE PULLUP
@@ -38,22 +38,16 @@
 
 // I2C OLED: SDA GPIO4 (D2), SCL GPIO5 (D1).
 
-#define WIFI_ID  "WIFI_SSID"
-#define WIFI_KEY "WIFI_PASS"
-
-#define SERVER_URL "io.iosignal.net"
-#define SERVER_PORT 55488
+const char* WIFI_SSID = "WIFI_SSID";
+const char* WIFI_PASS = "WIFI_PASS";
+const char* IO_HOST = "io.iosignal.net";
+const uint16_t IO_PORT = 55488;
 
 #define MAX_DEVICES 16
 #define LIST_ROWS 3      // rows of 16 px under the title line
 
-IOSignalConfig config;
 WiFiClient client;
 IOSignal io;
-// This board as a device (its own card): the connect sequence, the search reply, "?" and the text check.
-IOSignalDevice device(io);
-// $name, the device name and its app tab ("name:category"): board setting 'name'.
-IOSignalSetting nameSetting(config, "name", "Name & category (name:category)", "Remocon8266 Scanner:HOME");
 U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, /* reset=*/U8X8_PIN_NONE);
 Bounce2::Button upBtn, leftBtn, downBtn, rightBtn;
 
@@ -70,14 +64,11 @@ uint8_t selected = 0, top = 0;
 bool detail = false;
 unsigned long searchedAt = 0;
 
-char nameText[64];  // $name as sent: the board setting 'name', formatted
-
-// send false: only kept, for the helper to send in its place of the connect sequence.
-void publishState(bool send = true) {
+// This board's own state for its card.
+void publishState() {
   char text[48];
   snprintf(text, sizeof(text), "devices=%u;open=%s", count, detail && count ? devices[selected].cid : "-");
-  if (send) device.state(text);  // kept, and sent when connected
-  else device.setState(text);
+  io.signal("@$state", text);
 }
 
 int indexOf(const char* cid) {
@@ -94,8 +85,7 @@ void watch(const char* cid, const char* part, bool on) {
 }
 
 // Forget the list and ask again: every device on the router answers with #notify.
-// publish false: on ready, where the helper has just sent the state of the empty list.
-void search(bool publish = true) {
+void search() {
   if (io.state != IO_READY) return;
   io.unsubscribe();  // all tags, then the ones this sketch always needs
   io.subscribe("#search");
@@ -105,7 +95,7 @@ void search(bool publish = true) {
   searchedAt = millis();
   io.signal("#search");
   Serial.println("SEARCH");
-  if (publish) publishState();
+  publishState();
 }
 
 // ---------------------------------------------------------------- text helpers
@@ -161,7 +151,7 @@ void drawFit(uint8_t x, uint8_t y, const char* text, uint8_t maxWidth) {
 void drawList() {
   u8g2.setFont(u8g2_font_6x10_tf);
   u8g2.setCursor(0, 0);
-  if (!config.connected()) { u8g2.print("Wi-Fi..."); return; }
+  if (WiFi.status() != WL_CONNECTED) { u8g2.print("Wi-Fi..."); return; }
   if (io.state != IO_READY) { u8g2.print("Connecting..."); return; }
   u8g2.print("Devices ");
   u8g2.print(count);
@@ -252,23 +242,28 @@ void onReady() {
   Serial.println(io.cid);
   count = selected = top = 0;  // the list starts empty on every connection
   detail = false;
-  publishState(false);
-  device.onReady();  // subscribe "#search", $name, $ui, $state, "#notify"
-  search(false);     // this board's own search for the other devices
+  io.subscribe("#search");  // the web app looks for devices with this
+  io.signal("@$name", "Remocon8266 Scanner:HOME");  // "name:category"
+  io.signal("@$ui", "scan");     // the card's button: search again
+  publishState();
+  io.signal("#notify", io.cid);  // tell the apps that are already open
+  search();                      // this board's own search for the other devices
   show();
 }
 
 void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
-  // This board as a device: "#search" and "?" are answered in command(); it returns only a command
-  // for this board (tag "@", NUL-terminated text).
-  const char* command = device.command(tag, type, payload, size);
-  if (command) {  // the card's "scan" button; every command gets the state back
-    if (strcmp(command, "scan") == 0) search();
-    publishState();
+  if (strcmp(tag, "#search") == 0) {
+    io.signal("#notify", io.cid);
+    return;
+  }
+  if (strcmp(tag, "@") == 0) {  // a command for this board: the card's "scan" button
+    // Use the payload as a string only when it is text that ends with a 0.
+    if (type != IOSignal::TEXT || !payload || !size || !memchr(payload, 0, size)) return;
+    if (strcmp((const char*)payload, "scan") == 0) search();
+    else publishState();  // "?" and unknown commands get the state too
     show();
     return;
   }
-  if (strcmp(tag, "#search") == 0 || strcmp(tag, "@") == 0) return;  // done by the helper
 
   // The other devices' messages. A copy with an end: MJSON values (two or more) are a JSON array
   // that is not always terminated.
@@ -340,23 +335,15 @@ void setup() {
   u8g2.enableUTF8Print();
   show();
 
-  config.begin(Serial, "Remocon8266 Scanner", WIFI_ID, WIFI_KEY);
-  nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) {
-    iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "Remocon8266 Scanner");
-    device.name(nameText);  // sent at once when connected
-  });
-  config.setServer(SERVER_URL, SERVER_PORT);
-  config.printServer();
-  // $name "name:category" (the board setting 'name') and $ui; the helper sends them on ready.
-  iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "Remocon8266 Scanner");
-  device.begin(nameText, "scan");  // the card's button: search again
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);  // the OLED and the buttons work before Wi-Fi connects, so do not wait here
+
   io.setRxBuffer(1024);  // some devices keep long states (bayo.tv sends the video details)
   io.setLog([](const char* line) { Serial.println(line); });
   io.onReady(&onReady);
   io.onMessage(&onMessage);
-  if (config.key()) io.auth(config.key());  // a device key set over USB, else anonymous
-  io.begin(&client, config.host(), config.port());
+  // io.auth("ID_KEY");  // optional: your own device key ("id.key")
+  io.begin(&client, IO_HOST, IO_PORT);
 }
 
 bool wasConnected = false;
@@ -364,8 +351,7 @@ uint8_t lastIoState = 255;
 bool searching = false;
 
 void loop() {
-  config.loop();  // USB setup requests, Wi-Fi reconnect
-  const bool connected = config.connected();
+  const bool connected = WiFi.status() == WL_CONNECTED;
   if (connected) io.loop();
   if (connected != wasConnected || io.state != lastIoState) {
     wasConnected = connected;

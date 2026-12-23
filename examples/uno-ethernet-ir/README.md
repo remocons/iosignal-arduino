@@ -6,7 +6,7 @@ NEC 리모컨 신호를 받아 bayo.tv 영상과 다른 장치를 제어합니�
 
 - 보드: Arduino UNO R3 (W5100 Ethernet 실드)
 - 네트워크: 유선 Ethernet, DHCP
-- 앱: https://remocon.kr 또는 IOSignal Desktop 장치 제어 화면, https://bayo.tv
+- 앱: https://remocon.kr 또는 https://app.iosignal.net 장치 화면, https://bayo.tv
 - 연동: bayo.tv: 리모컨 버튼이 #screen 신호로 영상을 제어합니다
 - 연동: 다른 장치 2대: cid1@, cid2@로 toggle을 보냅니다. 실제 CID로 바꿔야 합니다
 
@@ -48,7 +48,7 @@ NEC 리모컨 신호를 받아 bayo.tv 영상과 다른 장치를 제어합니�
 ## 참고
 
 - 리모컨의 Command 값은 제품마다 다릅니다.
-- 플래시를 85% 씁니다(장치 키를 넣어도 85%, 장치 도우미 IOSignalDevice.h 포함). 4KB쯤 남으므로 기능을 조금 더할 수 있습니다. RAM은 약 1KB 남습니다.
+- 플래시를 83% 씁니다(장치 키를 넣어도 83%). 5KB쯤 남으므로 기능을 조금 더할 수 있습니다. RAM은 약 1KB 남습니다.
 - 0x06/0x07 버튼은 2026-11-17부터 next/prev 대신 right/left를 보냅니다. bayo.tv(4989886부터)가 챕터가 있는 영상에서는 챕터를, 없으면 영상을 옮깁니다. 항상 영상 단위로 옮기려면 next/prev로 바꿉니다.
 - 2026-11-17 UNO + W5100 + IR 보드에서 확인: 리모컨 0x06, 0x06, 0x07을 누르자 bayo.tv의 챕터 영상이 같은 영상 안에서 챕터 1→2→3→2로 옮겨졌습니다(#screen right/left).
 

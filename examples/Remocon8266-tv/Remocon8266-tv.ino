@@ -7,35 +7,35 @@
  *    SW3 (down)  down (next category)        SW4 (right) right (next chapter, or video)
  *  left and right move by chapter when the video has one next to it, else to the previous or next video
  *  (bayo.tv decides; prev and next always move videos, chapterPrev and chapterNext only chapters).
- *  Each button is a board setting (b1-b4) holding a bayo.tv command, e.g. "vol+", "mute", "1".
+ *  Change COMMANDS for other bayo.tv commands, e.g. "vol+", "mute", "1".
  *  In a video with chapters the OLED shows the chapter playing (its title and number, like 3/41).
- *  The screen: board setting 'target' (its CID). Empty finds one: #search, and the first device
+ *  The screen: TARGET (its CID). Empty finds one: #search, and the first device
  *  whose name starts with "bayo.tv" (the same router, so the same public IP). Until one is known,
  *  the buttons send to the #screen home channel, which every bayo.tv screen on the router follows.
  *  A found screen that leaves (a reload gives it a new CID) is searched for again, every 5 seconds.
  *  The board is a card in the web app too: its buttons go through it to the screen,
- *  and "target=<cid>" picks another screen (remocon pub "<this cid>@" "target=?3vtg").
+ *  and "target=<cid>" picks another screen until a restart (remocon pub "<this cid>@" "target=?3vtg").
  *  See the schematic PDF in this folder.
  *
- *  Wi-Fi: upload, then set it over USB on https://arduino.iosignal.net/wifi/ (the board keeps it,
- *  with target and b1-b4), or write it in the sketch.
+ *  Write your Wi-Fi in WIFI_SSID and WIFI_PASS below, then upload.
+ *  web-setup/ holds the version that is set from a browser over USB (README.md: the differences).
  *
  *  [kr] Remocon8266 보드의 버튼 4개로 bayo.tv 화면을 제어하고, 재생 상태·음량·제목을 OLED에 보여 줍니다.
- *       대상 화면(target)과 버튼 명령(b1~b4)은 보드 설정입니다. target이 비면 같은 공유기의 bayo.tv를 찾습니다.
+ *       WIFI_SSID, WIFI_PASS에 공유기 정보를 쓰고 업로드하세요. 대상 화면은 TARGET, 버튼 명령은 COMMANDS입니다.
+ *       TARGET이 비면 같은 공유기의 bayo.tv를 찾습니다.
  *
  *  Taeo Lee <sixgen@gmail.com>
  *  https://github.com/remocons/iosignal-arduino
  *  MIT License
  */
 
+#include <ESP8266WiFi.h>
 #include <IOSignal.h>
-#include <IOSignalConfig.h>
 #include <string.h>
 #include <stdlib.h>
 #include <Bounce2.h>
 #include <U8g2lib.h>
 #include <Wire.h>
-#include <IOSignalDevice.h>
 
 // Buttons
 #define BTN_UP     16   // D0  SW1 *EXTERNAL HARDWARE PULLUP
@@ -45,34 +45,26 @@
 
 // I2C OLED: SDA GPIO4 (D2), SCL GPIO5 (D1).
 
-#define WIFI_ID  "WIFI_SSID"
-#define WIFI_KEY "WIFI_PASS"
+const char* WIFI_SSID = "WIFI_SSID";
+const char* WIFI_PASS = "WIFI_PASS";
+const char* IO_HOST = "io.iosignal.net";
+const uint16_t IO_PORT = 55488;
 
-#define SERVER_URL "io.iosignal.net"
-#define SERVER_PORT 55488
-
-IOSignalConfig config;
 WiFiClient client;
 IOSignal io;
-// This board as a device (its own card): the connect sequence, the search reply, "?" and the text check.
-IOSignalDevice device(io);
-// $name, the device name and its app tab ("name:category"): board setting 'name'.
-IOSignalSetting nameSetting(config, "name", "Name & category (name:category)", "Remocon8266 TV:HOME");
+
 // The bayo.tv screen's CID; empty: the first bayo.tv found on this router.
-IOSignalSetting target(config, "target", "bayo.tv CID (empty: find)", "", IOSignalSetting::CID, IOSignalSetting::REMOTE);
+const char* TARGET = "";
 // The command each button sends (bayo.tv commands: play, pause, playToggle, left, right, prev, next, chapterPrev,
 // chapterNext, up, down, vol+, vol-, mute, shuffle, 1-3).
-IOSignalSetting b1(config, "b1", "SW1 command", "playToggle", IOSignalSetting::TEXT, IOSignalSetting::REMOTE);
-IOSignalSetting b2(config, "b2", "SW2 command", "left", IOSignalSetting::TEXT, IOSignalSetting::REMOTE);
-IOSignalSetting b3(config, "b3", "SW3 command", "down", IOSignalSetting::TEXT, IOSignalSetting::REMOTE);
-IOSignalSetting b4(config, "b4", "SW4 command", "right", IOSignalSetting::TEXT, IOSignalSetting::REMOTE);
-IOSignalSetting* const COMMANDS[] = { &b1, &b2, &b3, &b4 };
+const char* const COMMANDS[] = { "playToggle", "left", "down", "right" };  // SW1-SW4
 
 U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, /* reset=*/U8X8_PIN_NONE);
 Bounce2::Button buttons[4];
 const uint8_t BUTTON_PINS[] = { BTN_UP, BTN_LEFT, BTN_DOWN, BTN_RIGHT };
 
 // The screen in use and what its last $state said.
+char target[MAX_CID_LEN + 1] = "";  // the chosen screen (TARGET or a target=<cid> command), empty: find one
 char tv[MAX_CID_LEN + 1] = "";
 struct {
   bool known = false;     // a $state arrived
@@ -91,16 +83,12 @@ char lastSent[24] = "";   // the last command, shown until the state answers
 unsigned long titlePageAt = 0;
 uint8_t titlePage = 0;
 
-char nameText[64];  // $name as sent: the board setting 'name', formatted
-
 // This board's own state for its card: tv=?3vtg;link=1;state=playing;vol=70
-// send false: only kept, for the helper to send in its place of the connect sequence.
-void publishState(bool send = true) {
+void publishState() {
   char text[80];
   snprintf(text, sizeof(text), "tv=%s;link=%c;state=%s;vol=%d", tv[0] ? tv : "-", screen.known ? '1' : '0',
            screen.known ? screen.state : "-", screen.volume);
-  if (send) device.state(text);  // kept, and sent when connected
-  else device.setState(text);
+  io.signal("@$state", text);
 }
 
 // ---------------------------------------------------------------- the screen's $state
@@ -207,10 +195,18 @@ void useScreen(const char* cid) {
 unsigned long searchedAt = 0;
 
 void findScreen() {
-  if (target.value()[0] || io.state != IO_READY) return;
+  if (target[0] || io.state != IO_READY) return;
   searchedAt = millis();
   io.subscribe("#notify");
   io.signal("#search");
+}
+
+// "target=<cid>": another screen, or an empty one to find a screen again. Kept until a restart.
+void setTarget(const char* cid) {
+  if (strlen(cid) > MAX_CID_LEN || strpbrk(cid, "@#$; ")) return;
+  strcpy(target, cid);
+  useScreen(cid);
+  if (!cid[0]) findScreen();
 }
 
 void sendCommand(const char* command) {
@@ -284,7 +280,7 @@ void show() {
   u8g2.setFontPosTop();
   u8g2.setFont(u8g2_font_6x10_tf);
   u8g2.setCursor(0, 0);
-  if (!config.connected()) u8g2.print("Wi-Fi...");
+  if (WiFi.status() != WL_CONNECTED) u8g2.print("Wi-Fi...");
   else if (io.state != IO_READY) u8g2.print("Connecting...");
   else if (!tv[0]) u8g2.print("Finding bayo.tv...");
   else if (!screen.known) { u8g2.print("TV "); u8g2.print(tv); u8g2.print(screen.state[0] ? " offline" : " ..."); }
@@ -322,39 +318,37 @@ void onReady() {
   Serial.print("onReady cid: ");
   Serial.println(io.cid);
   tv[0] = 0;  // no screen yet on this connection
-  publishState(false);
-  device.onReady();  // subscribe "#search", $name, $ui, $state, "#notify"
-  const char* chosen = target.value();
-  if (chosen[0]) useScreen(chosen);  // sends the state again, with the screen
+  screen.known = false;
+  io.subscribe("#search");  // the web app looks for devices with this
+  io.signal("@$name", "Remocon8266 TV:HOME");  // "name:category"
+  // The card's buttons are bayo.tv commands: this board sends them on to the screen.
+  io.signal("@$ui", "playToggle,left,right,down,vol+,vol-,mute");
+  publishState();
+  io.signal("#notify", io.cid);  // tell the apps that are already open
+  if (target[0]) useScreen(target);  // sends the state again, with the screen
   else findScreen();
   show();
 }
 
 void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
-  // This board as a device: "#search" and "?" are answered in command(); it returns only a command
-  // for this board (tag "@", NUL-terminated text).
-  const char* command = device.command(tag, type, payload, size);
-  if (command) {
-    // target=<cid>, b1=<command>, b1-b4 (press), or a bayo.tv command to pass on.
+  if (strcmp(tag, "#search") == 0) {
+    io.signal("#notify", io.cid);
+    return;
+  }
+  if (strcmp(tag, "@") == 0) {
+    // Use the payload as a string only when it is text that ends with a 0.
+    if (type != IOSignal::TEXT || !payload || !size || !memchr(payload, 0, size)) return;
+    const char* command = (const char*)payload;
+    // target=<cid>, b1-b4 (press a button), or a bayo.tv command to pass on.
     Serial.print("CMD ");
     Serial.println(command);
-    const char* eq = strchr(command, '=');
-    if (eq) {
-      const size_t len = eq - command;
-      bool ok = false;
-      if (len == 6 && strncmp(command, "target", 6) == 0) ok = target.setFromRemote(eq + 1);
-      for (uint8_t i = 0; i < 4 && !ok; i++)
-        if (len == 2 && command[0] == 'b' && command[1] == char('1' + i)) ok = COMMANDS[i]->setFromRemote(eq + 1);
-    } else if (command[0] == 'b' && command[1] >= '1' && command[1] <= '4' && !command[2]) {
-      sendCommand(COMMANDS[command[1] - '1']->value());
-    } else {
-      sendCommand(command);
-    }
-    publishState();
+    if (strncmp(command, "target=", 7) == 0) setTarget(command + 7);
+    else if (command[0] == 'b' && command[1] >= '1' && command[1] <= '4' && !command[2]) sendCommand(COMMANDS[command[1] - '1']);
+    else if (strcmp(command, "?") != 0 && !strchr(command, '=')) sendCommand(command);
+    publishState();  // every command gets the state
     show();
     return;
   }
-  if (strcmp(tag, "#search") == 0 || strcmp(tag, "@") == 0) return;  // done by the helper
   if (!payload || !size || (type != IOSignal::TEXT && type != IOSignal::MJSON)) return;
 
   // The screen's and the other devices' messages. A copy with an end, for the string functions
@@ -365,7 +359,7 @@ void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
   text[n] = 0;
 
   if (strcmp(tag, "#notify") == 0) {  // a device on this router: ask its name
-    if (!tv[0] && !target.value()[0] && strcmp(text, io.cid) != 0 && text[0] != '#') {
+    if (!tv[0] && !target[0] && strcmp(text, io.cid) != 0 && text[0] != '#') {
       char nameTag[MAX_CID_LEN + 10];
       snprintf(nameTag, sizeof(nameTag), "%s@$name", text);
       io.subscribe(nameTag);
@@ -379,7 +373,7 @@ void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
     memcpy(cid, tag, len);
     cid[len] = 0;
     io.unsubscribe(tag);
-    if (!tv[0] && !target.value()[0] && strncmp(text, "bayo.tv", 7) == 0) {
+    if (!tv[0] && !target[0] && strncmp(text, "bayo.tv", 7) == 0) {
       useScreen(cid);
       io.unsubscribe("#notify");
       show();
@@ -388,7 +382,7 @@ void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
   }
   if (at && strcmp(at, "@$state") == 0) {
     if (strncmp(tag, tv, at - tag) != 0 || tv[at - tag] != 0) return;
-    if (strcmp(text, "close") == 0 && !target.value()[0]) {
+    if (strcmp(text, "close") == 0 && !target[0]) {
       // A found screen left (a reload gives it a new CID): find one again.
       useScreen("");
       findScreen();
@@ -416,42 +410,26 @@ void setup() {
   u8g2.enableUTF8Print();
   show();
 
-  config.begin(Serial, "Remocon8266 TV", WIFI_ID, WIFI_KEY);
-  nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) {
-    iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "Remocon8266 TV");
-    device.name(nameText);  // sent at once when connected
-  });
-  // A new target: use it, or find a screen again when it was cleared.
-  target.onChange([](const char* cid) {
-    if (io.state != IO_READY) return;
-    if (cid[0]) useScreen(cid);
-    else { useScreen(""); findScreen(); }
-    show();
-  });
-  config.setServer(SERVER_URL, SERVER_PORT);
-  config.printServer();
-  // $name "name:category" (the board setting 'name') and $ui; the helper sends them on ready.
-  iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "Remocon8266 TV");
-  // The card's buttons are bayo.tv commands: this board sends them on to the screen.
-  device.begin(nameText, "playToggle,left,right,down,vol+,vol-,mute");
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);  // the OLED and the buttons work before Wi-Fi connects, so do not wait here
+
+  strncpy(target, TARGET, sizeof(target) - 1);
   Serial.print("TARGET ");
-  Serial.println(target.value()[0] ? target.value() : "(find bayo.tv)");
+  Serial.println(target[0] ? target : "(find bayo.tv)");
 
   io.setRxBuffer(1024);  // bayo.tv's state carries the video title and more
   io.setLog([](const char* line) { Serial.println(line); });
   io.onReady(&onReady);
   io.onMessage(&onMessage);
-  if (config.key()) io.auth(config.key());  // a device key set over USB, else anonymous
-  io.begin(&client, config.host(), config.port());
+  // io.auth("ID_KEY");  // optional: your own device key ("id.key")
+  io.begin(&client, IO_HOST, IO_PORT);
 }
 
 bool wasConnected = false;
 uint8_t lastIoState = 255;
 
 void loop() {
-  config.loop();  // USB setup requests, Wi-Fi reconnect
-  const bool connected = config.connected();
+  const bool connected = WiFi.status() == WL_CONNECTED;
   if (connected) io.loop();
   if (connected != wasConnected || io.state != lastIoState) {
     wasConnected = connected;
@@ -459,7 +437,7 @@ void loop() {
     show();
   }
   // No screen yet: search again every 5 seconds (one may open later, or still be reloading).
-  if (!tv[0] && !target.value()[0] && io.state == IO_READY && millis() - searchedAt > 5000) findScreen();
+  if (!tv[0] && !target[0] && io.state == IO_READY && millis() - searchedAt > 5000) findScreen();
   if (lineCount > 2 && millis() - titlePageAt > 3000) {  // the next two lines of a long title
     titlePageAt = millis();
     titlePage++;
@@ -468,7 +446,7 @@ void loop() {
   for (uint8_t i = 0; i < 4; i++) {
     buttons[i].update();
     if (buttons[i].pressed() && io.state == IO_READY) {
-      sendCommand(COMMANDS[i]->value());
+      sendCommand(COMMANDS[i]);
       show();
     }
   }

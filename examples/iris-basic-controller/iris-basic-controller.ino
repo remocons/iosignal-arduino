@@ -3,11 +3,12 @@
 // shows its state on its own four LEDs and sends commands from its buttons.
 // Button 1 turns all LEDs on or off. Button 2 lights one more LED each press.
 // The status LED (GPIO8) is on while a target is connected.
+// Write your Wi-Fi in WIFI_SSID and WIFI_PASS below, then upload.
+// web-setup/ holds the version that is set from a browser over USB (README.md: the differences).
 #include <FastLED.h>
+#include <WiFi.h>
 #include <IOSignal.h>
-#include <IOSignalConfig.h>
 #include <Bounce2.h>
-#include <IOSignalDevice.h> // iosignal::textPayload() and nameIs(); this board is a controller, not a device
 #include <string.h>
 // USB serial blocks when the cable is in but no monitor reads it.
 // Skip a log line when it does not fit, so buttons and commands stay responsive.
@@ -15,36 +16,25 @@ void logLine(const char* a, const char* b) {
   if (Serial.availableForWrite() < (int)(strlen(a) + strlen(b) + 2)) return;
   Serial.print(a); Serial.println(b);
 }
-// Wi-Fi values (and an optional device key) can go in _secrets.h next to this sketch,
-// which keeps them out of version control. Leave the placeholders to use the Wi-Fi set over USB.
-#if __has_include("_secrets.h")
-#include "_secrets.h"
-#endif
-#ifndef SECRET_WIFI_SSID
-#define SECRET_WIFI_SSID "WIFI_SSID"
-#define SECRET_WIFI_PASS "WIFI_PASS"
-#endif
-const char* WIFI_SSID = SECRET_WIFI_SSID;
-const char* WIFI_PASS = SECRET_WIFI_PASS;
+const char* WIFI_SSID = "WIFI_SSID";
+const char* WIFI_PASS = "WIFI_PASS";
+const char* IO_HOST = "io.iosignal.net";
+const uint16_t IO_PORT = 55488;
 WiFiClient client;
 IOSignal io;
-// Wi-Fi, server and device key: set over USB on https://arduino.iosignal.net/wifi/, or the sketch values.
-IOSignalConfig config;
 void connectNetwork() {
-  config.begin(Serial, "Iris Control", WIFI_SSID, WIFI_PASS);
-  config.setServer("io.iosignal.net", 55488);
-  config.printServer();
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
   WiFi.setSleep(false); // Power save delays incoming signals by 100-800 ms.
   io.setRxBuffer(512);
   io.onReady(onReady);
   io.onMessage(onMessage);
   io.setLog([](const char* m) { logLine(m, ""); }); // e.g. no reply from a wrong port
-  if (config.key()) io.auth(config.key()); // a device key set over USB, else anonymous
-  io.begin(&client, config.host(), config.port());
+  // io.auth("ID_KEY"); // optional: your own device key ("id.key")
+  io.begin(&client, IO_HOST, IO_PORT);
 }
 void pollNetwork() {
-  config.loop(); // USB setup requests, Wi-Fi reconnect
-  if (config.connected()) {
+  if (WiFi.status() == WL_CONNECTED) {
     // Send each small signal at once instead of waiting for the previous ACK.
     if (client.connected() && !client.getNoDelay()) client.setNoDelay(true);
     io.loop();
@@ -89,9 +79,15 @@ bool cidOf(const char* tag, const char* topic, char* cid) {
   memcpy(cid, tag, at - tag); cid[at - tag] = 0;
   return true;
 }
+// "Iris Basic:HOME" is the device "Iris Basic": compares the part before the first ':'.
+bool nameIs(const char* text, const char* name) {
+  const size_t n = strlen(name);
+  return strncmp(text, name, n) == 0 && (text[n] == 0 || text[n] == ':');
+}
 void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
-  const char* text = iosignal::textPayload(type, payload, size); // NUL-terminated TEXT only
-  if (!text) return;
+  // Use the payload as a string only when it is text that ends with a 0.
+  if (type != IOSignal::TEXT || !payload || !size || !memchr(payload, 0, size)) return;
+  const char* text = (const char*)payload;
   char cid[MAX_CID_LEN + 1], sub[MAX_CID_LEN + 8];
   if (strcmp(tag, "#notify") == 0) {
     // Ask every new device for its name until the target is found.
@@ -101,7 +97,7 @@ void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
   } else if (cidOf(tag, "@$name", cid)) {
     io.unsubscribe(tag); // The name is read once. Do not keep receiving it.
     // "Iris Basic" or "Iris Basic:<category>": the part before ':' must be the whole name.
-    if (target[0] || !iosignal::nameIs(text, TARGET_NAME)) return;
+    if (target[0] || !nameIs(text, TARGET_NAME)) return;
     strcpy(target, cid);
     logLine("TARGET ", target);
     snprintf(sub, sizeof(sub), "%s@$state", target);

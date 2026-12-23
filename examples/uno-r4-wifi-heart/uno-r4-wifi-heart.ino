@@ -20,7 +20,6 @@
 #include "WiFiS3.h"
 #include <Arduino.h>
 #include <IOSignal.h>
-#include <IOSignalDevice.h>
 #include <string.h>
 #include <Bounce2.h>
 #include "Arduino_LED_Matrix.h"
@@ -31,9 +30,8 @@ Bounce2::Button aBtn = Bounce2::Button();
 ArduinoLEDMatrix matrix;
 WiFiClient client;
 IOSignal io;
-IOSignalDevice device(io);  // the connect sequence, the search reply, "?" and the text check
 
-void publishState() { device.state(digitalRead(LED_BUILTIN) ? "on=1" : "on=0"); }
+void publishState() { io.signal("@$state", digitalRead(LED_BUILTIN) ? "on=1" : "on=0"); }
 
 int lastButtonState = HIGH; 
 
@@ -43,13 +41,13 @@ const uint32_t fullOff[] = { 0, 0, 0 };
 void deviceOn(){
   digitalWrite(LED_BUILTIN, HIGH);
   matrix.loadFrame(heart);
-  device.state("on=1");
+  io.signal("@$state", "on=1");
 }
 
 void deviceOff(){
   digitalWrite(LED_BUILTIN, LOW);
   matrix.loadFrame(fullOff);
-  device.state("on=0");
+  io.signal("@$state", "on=0");
 }
 
 void deviceToggle(){
@@ -77,8 +75,6 @@ void setup() {
   matrix.loadFrame(heart);
   delay(500);
 
-  device.begin("UnoR4-WiFi:home", "t=light.1");  // $name "name:category" and $ui: the official type
-  device.setState("on=1");  // starts on: the LED and the heart are lit above
   io.setRxBuffer( 200 );
   io.begin( &client, "io.iosignal.net", 55488 );
   io.onReady( &onReady );
@@ -103,11 +99,16 @@ void loop() {
 }
 
 
+// Runs after every connect and reconnect.
 void onReady()
 {
   Serial.print("onReady cid: ");
   Serial.println( io.cid );
-  device.onReady(); // subscribe "#search", $name, $ui, $state, "#notify"
+  io.subscribe("#search");            // the web app looks for devices with this
+  io.signal("@$name", "UnoR4-WiFi:home");  // "name:category"
+  io.signal("@$ui", "t=light.1");     // the official type
+  publishState();
+  io.signal("#notify", io.cid);       // tell the apps that are already open
 }
 
 void onMessage( char *tag, uint8_t payloadType, uint8_t* payload, size_t payloadSize)
@@ -126,9 +127,11 @@ void onMessage( char *tag, uint8_t payloadType, uint8_t* payload, size_t payload
     Serial.println( (char *)payload  );
   }
 
-  // "#search" and "?" are answered in command(); it returns only a command for this device.
-  const char *command = device.command(tag, payloadType, payload, payloadSize);
-  if (!command) return;
+  if (strcmp(tag, "#search") == 0) { io.signal("#notify", io.cid); return; }
+  if (strcmp(tag, "@") != 0) return;
+  // Use the payload as a string only when it is text that ends with a 0.
+  if (payloadType != IOSignal::TEXT || !payload || !payloadSize || !memchr(payload, 0, payloadSize)) return;
+  const char *command = (const char *)payload;
 
   if( strcmp(command, "on") == 0){
     deviceOn();
@@ -137,7 +140,7 @@ void onMessage( char *tag, uint8_t payloadType, uint8_t* payload, size_t payload
   }else if( strcmp(command, "toggle") == 0){
     deviceToggle();
   } else {
-    publishState(); // Unknown commands still get a reply.
+    publishState(); // "?" and unknown commands get the state too.
   }
 }
 

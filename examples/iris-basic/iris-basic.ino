@@ -1,11 +1,12 @@
 // iris ESP32-C3 basic: four onboard RGB LEDs as a 4-way switch.
 // Pins: WS2812 data GPIO4, buttons GPIO1 and GPIO2 (iris board v1a). No DIP switches or groups.
 // Button 1 turns all LEDs on or off. Button 2 lights one more LED each press.
+// Write your Wi-Fi in WIFI_SSID and WIFI_PASS below, then upload.
+// web-setup/ holds the version that is set from a browser over USB (README.md: the differences).
 #include <FastLED.h>
+#include <WiFi.h>
 #include <IOSignal.h>
-#include <IOSignalConfig.h>
 #include <Bounce2.h>
-#include <IOSignalDevice.h>
 #include <string.h>
 // USB serial blocks when the cable is in but no monitor reads it.
 // Skip a log line when it does not fit, so buttons and commands stay responsive.
@@ -13,51 +14,25 @@ void logLine(const char* a, const char* b) {
   if (Serial.availableForWrite() < (int)(strlen(a) + strlen(b) + 2)) return;
   Serial.print(a); Serial.println(b);
 }
-// Wi-Fi values (and an optional device key) can go in _secrets.h next to this sketch,
-// which keeps them out of version control. Leave the placeholders to use the Wi-Fi set over USB.
-#if __has_include("_secrets.h")
-#include "_secrets.h"
-#endif
-#ifndef SECRET_WIFI_SSID
-#define SECRET_WIFI_SSID "WIFI_SSID"
-#define SECRET_WIFI_PASS "WIFI_PASS"
-#endif
-const char* WIFI_SSID = SECRET_WIFI_SSID;
-const char* WIFI_PASS = SECRET_WIFI_PASS;
+const char* WIFI_SSID = "WIFI_SSID";
+const char* WIFI_PASS = "WIFI_PASS";
+const char* IO_HOST = "io.iosignal.net";
+const uint16_t IO_PORT = 55488;
 WiFiClient client;
 IOSignal io;
-// Wi-Fi, server and device key: set over USB on https://arduino.iosignal.net/wifi/, or the sketch values.
-IOSignalConfig config;
-// $name, the device name and its app tab ("name:category"): board setting 'name'. Empty uses the sketch's
-// default; without ':' there is no category (미분류). A change is sent at once.
-IOSignalSetting nameSetting(config, "name", "Name & category (name:category)", "Iris Basic:HOME");
-IOSignalDevice device(io); // the connect sequence, the search reply, "?" and the text check
-// $name "name:category" from the board setting 'name'. The helper keeps the pointer.
-char nameText[iosignal::NAME_BYTES + 1];
-void makeName() { iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "Iris Basic"); }
 void connectNetwork() {
-  config.begin(Serial, "Iris Basic", WIFI_SSID, WIFI_PASS);
-  nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) { makeName(); device.name(nameText); }); // sent at once when connected
-  makeName();
-  device.begin(nameText, "t=switch4.1");     // $name and $ui: the official type
-  device.setState("s1=0;s2=0;s3=0;s4=0");    // the state at start
-  config.setServer("io.iosignal.net", 55488);
-#ifdef SECRET_ID_KEY
-  config.setKey(SECRET_ID_KEY); // optional key (id.key) from _secrets.h; one set over USB wins
-#endif
-  config.printServer();
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS); // the buttons work before Wi-Fi connects, so do not wait here
   WiFi.setSleep(false); // Power save delays incoming signals by 100-800 ms.
   io.setRxBuffer(256);
   io.onReady(onReady);
   io.onMessage(onMessage);
   io.setLog([](const char* m) { logLine(m, ""); }); // e.g. no reply from a wrong port
-  if (config.key()) io.auth(config.key()); // a device key set over USB, else anonymous
-  io.begin(&client, config.host(), config.port());
+  // io.auth("ID_KEY"); // optional: your own device key ("id.key")
+  io.begin(&client, IO_HOST, IO_PORT);
 }
 void pollNetwork() {
-  config.loop(); // USB setup requests, Wi-Fi reconnect
-  if (config.connected()) {
+  if (WiFi.status() == WL_CONNECTED) {
     // Send each small signal at once instead of waiting for the previous ACK.
     if (client.connected() && !client.getNoDelay()) client.setNoDelay(true);
     io.loop();
@@ -76,19 +51,25 @@ void publishState() {
   FastLED.show();
   char text[24];
   snprintf(text, sizeof(text), "s1=%c;s2=%c;s3=%c;s4=%c", states[0], states[1], states[2], states[3]);
-  device.state(text); // kept, and sent when connected
+  io.signal("@$state", text);
   logLine("STATE ", text);
 }
+// Runs after every connect and reconnect.
 void onReady() {
   logLine("READY CID: ", io.cid);
-  device.onReady(); // subscribe "#search", $name, $ui, the last $state, "#notify"
-  logLine("STATE ", device.lastState());
+  io.subscribe("#search");                 // the web app looks for devices with this
+  io.signal("@$name", "Iris Basic:HOME");  // "name:category"
+  io.signal("@$ui", "t=switch4.1");        // the official type
+  publishState();
+  io.signal("#notify", io.cid);            // tell the apps that are already open
 }
 void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
-  // "#search" and "?" are answered in command(); it returns only a command for this device.
-  const char* c = device.command(tag, type, payload, size);
-  if (!c) return;
-  // s1=1 sets one LED, all=1 / all=0 all four (device rules). Unknown commands still get the current state.
+  if (strcmp(tag, "#search") == 0) { io.signal("#notify", io.cid); return; }
+  if (strcmp(tag, "@") != 0) return;
+  // Use the payload as a string only when it is text that ends with a 0.
+  if (type != IOSignal::TEXT || !payload || !size || !memchr(payload, 0, size)) return;
+  const char* c = (const char*)payload;
+  // s1=1 sets one LED, all=1 / all=0 all four (device rules). "?" and unknown commands get the state too.
   logLine("COMMAND ", c);
   if (c[0] == 's' && c[1] >= '1' && c[1] <= '4' && c[2] == '=' && (c[3] == '0' || c[3] == '1') && !c[4])
     states[c[1] - '1'] = c[3];

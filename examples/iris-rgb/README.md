@@ -6,7 +6,7 @@ iris 보드의 RGB LED 4개를 하나씩 색상(hue)과 밝기로 제어합니�
 
 - 보드: iris 보드 (ESP32-C3)
 - 네트워크: Wi-Fi 2.4GHz 공유기
-- 앱: https://remocon.kr 또는 IOSignal Desktop 장치 제어 화면. iris.2 타입 파일이 배포된 앱이어야 합니다
+- 앱: https://remocon.kr 또는 https://app.iosignal.net 장치 화면. iris.2 타입 파일이 배포된 앱이어야 합니다
 - 연동: 같은 그룹 번호의 다른 iris 보드: #iris-g<그룹 번호> 채널로 전체 켜기/끄기를 함께 받습니다
 
 ## 배선
@@ -22,7 +22,9 @@ iris 보드의 RGB LED 4개를 하나씩 색상(hue)과 밝기로 제어합니�
 
 ## 사용 순서
 
-1. Wi-Fi는 업로드한 뒤 USB로 연결해 https://arduino.iosignal.net/wifi/ (보드 설정)에서 넣습니다(데스크톱 Chrome·Edge, 보드가 저장). 같은 페이지에서 다른 IOSignal 서버(호스트:포트)와 장치 키도 넣을 수 있습니다. 스케치의 Wi-Fi 값에 실제 값을 쓰면 그 값이 부팅할 때마다 우선합니다. _secrets.h에 SECRET_WIFI_SSID, SECRET_WIFI_PASS를 #define해도 됩니다.
+기본 소스 `iris-rgb.ino`의 순서입니다. 브라우저로 설치하고 설정하려면 아래 "두 소스의 차이"를 보세요.
+
+1. 스케치의 WIFI_SSID와 WIFI_PASS를 자신의 Wi-Fi 값으로 바꿉니다. 다른 IOSignal 서버를 쓰면 IO_HOST와 IO_PORT도 바꿉니다.
 2. DIP 스위치로 그룹과 장치 번호를 정합니다. 같은 그룹의 보드끼리는 장치 번호를 다르게 합니다.
 3. arduino-cli compile --upload -p <포트> --fqbn esp32:esp32:esp32c3 로 업로드합니다.
 4. 같은 공유기에 연결한 브라우저로 https://remocon.kr 을 엽니다.
@@ -34,7 +36,7 @@ iris 보드의 RGB LED 4개를 하나씩 색상(hue)과 밝기로 제어합니�
 | --- | --- | --- | --- | --- |
 | 장치 | 서버 | `#search` | `구독` | 앱의 검색 요청을 받도록 구독합니다. |
 | 장치 | 서버 | `#iris-g0` | `구독` | 같은 그룹 보드의 전체 켜기/끄기를 받습니다. 검색과는 무관한 채널입니다. |
-| 장치 | 서버 | `@$name` | `iris3:iris G0` | 이름과 분류(첫 : 뒤)입니다. 서버에 보관됩니다. 보드 설정 name(이름:분류)으로 바꾸며, 비어 있으면 iris<장치 번호>:iris G<그룹 번호>입니다. |
+| 장치 | 서버 | `@$name` | `iris3:iris G0` | 이름과 분류(첫 : 뒤)입니다. 서버에 보관됩니다. DIP 스위치의 장치 번호와 그룹 번호로 만듭니다(web-setup은 보드 설정 name으로 바꿀 수 있음). |
 | 장치 | 서버 | `@$ui` | `t=iris.2` | 공식 타입 iris.2입니다(확장형: 첫 키가 t). 앱이 그 타입의 화면을 그립니다. 서버에 보관됩니다. |
 | 장치 | 서버 | `@$state` | `on=0;h=30;b=0` | 압축 상태(iris.2 rev 4): 앱은 없는 hN을 h, bN을 b로 읽습니다. 네 LED의 색상이 같으면 h만, 다르면 h1~h4를 보냅니다. 밝기도 같으면 b만, 다르면 b(가장 밝은 LED)와 b1~b4를 보냅니다. on은 밝기가 0이 아닌 LED가 하나라도 있으면 1입니다. 서버에 보관됩니다. |
 | 장치 | 앱 | `#notify` | `<cid>` | 장치 키가 없으면 CID는 보드를 다시 켤 때마다 바뀌고, 앱은 검색으로 찾습니다. 연결만 끊겼다가 돌아오면 서버가 CID 이어받기를 지원할 때 같은 CID를 씁니다(CAP_RESUME). |
@@ -49,8 +51,38 @@ iris 보드의 RGB LED 4개를 하나씩 색상(hue)과 밝기로 제어합니�
 - Wi-Fi 절전을 끄고 TCP 지연 전송을 끕니다. 시리얼 로그는 115200이며, 보드 USB로 보려면 CDCOnBoot=cdc로 컴파일합니다.
 - 색상은 채도 100%의 hue만 고릅니다. 흰색은 낼 수 없습니다.
 
+## 두 소스의 차이
+
+- [`iris-rgb.ino`](iris-rgb.ino): 기본 소스(plain). Wi-Fi 라이브러리와 IOSignal만으로 접속하고, 설정값이 모두 코드에 있습니다. 코드를 읽고 고쳐 쓰기에 맞습니다.
+- [`web-setup/web-setup.ino`](web-setup/web-setup.ino): 웹 설정판. 도우미 `IOSignalConfig.h`로 Wi-Fi, 서버, 장치 키(id.key)를 브라우저에서 넣고 보드가 저장합니다. arduino.iosignal.net에서 설치하는 펌웨어는 이 소스로 만듭니다.
+
+| 항목 | 기본 소스 | web-setup |
+| --- | --- | --- |
+| Wi-Fi | 스케치 위쪽의 상수에 쓰고 업로드합니다 | USB로 연결한 브라우저에서 넣으면 보드가 저장합니다 |
+| 서버, 장치 키(id.key) | 스케치의 `io.begin()`과 `io.auth()`에 씁니다 | 브라우저에서 넣고, 비우면 스케치의 값을 씁니다 |
+| 값을 바꿀 때 | 스케치를 고쳐 다시 업로드합니다 | 다시 업로드하지 않고 브라우저에서 바꿉니다 |
+| 펌웨어 설치 | Arduino IDE나 arduino-cli로 컴파일해 올립니다 | 왼쪽 방법과, 예제 페이지의 "펌웨어 설치"(브라우저) 둘 다 됩니다 |
+| Wi-Fi 재접속 | 보드 코어의 자동 재접속에 맡깁니다 | `IOSignalConfig`가 다시 시도합니다 |
+| 시그널 | `io.subscribe()`, `io.signal()`로 직접 보냅니다 | 도우미 `IOSignalDevice.h`가 접속 순서와 `#search`, `?` 답을 맡습니다 |
+| 이름·분류($name) | DIP 스위치의 번호로 만듭니다 | 같음. 보드 설정 `name`에 값이 있으면 그 이름 |
+| `_secrets.h` | 읽지 않습니다. 스케치의 상수에 씁니다 | 같은 폴더에 있으면 Wi-Fi 값과 장치 키를 읽습니다 |
+
+웹 설정판이 저장한 값(Wi-Fi, 서버, 장치 키, 설정)은 기본 소스가 읽지 않습니다. 기본 소스로 바꿔 올릴 때는 필요한 값을 코드에 씁니다.
+
+### 웹 설정판의 보드 설정
+
+| 설정 | 기본값 | 설명 |
+| --- | --- | --- |
+| `name` | (비움) | 장치 이름과 분류 탭을 `이름:분류`로 함께 정합니다. 비우면(기본) `iris<장치 번호>:iris G<그룹 번호>`이고, 이름을 비우면(`:거실`) 이름은 `iris<장치 번호>`입니다. 장치·그룹 번호는 DIP 스위치로 정합니다. |
+
+### 웹 설정판 사용 순서
+
+1. [예제 페이지](https://arduino.iosignal.net/examples/iosignal/iris-rgb/)에서 펌웨어를 설치하거나, `web-setup/web-setup.ino`를 열어 업로드합니다.
+2. USB로 연결한 채 https://arduino.iosignal.net/wifi/ 에서 Wi-Fi를 넣습니다(데스크톱 Chrome·Edge). 다른 IOSignal 서버, 장치 키, 위의 보드 설정도 같은 페이지에서 넣습니다.
+
 ## 컴파일
 
 ```sh
 arduino-cli compile --fqbn esp32:esp32:esp32c3 examples/iris-rgb
+arduino-cli compile --fqbn esp32:esp32:esp32c3 examples/iris-rgb/web-setup
 ```

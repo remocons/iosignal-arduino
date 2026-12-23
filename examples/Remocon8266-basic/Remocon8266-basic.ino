@@ -9,26 +9,26 @@
  *  Text sent to <cid>@msg is shown on the OLED for a few seconds (Korean too).
  *  See the schematic PDF in this folder.
  *
- *  Wi-Fi: upload, then set it over USB on https://arduino.iosignal.net/wifi/ (the board keeps it),
- *  or write it in the sketch (then the sketch values are used at every boot). The same page can
- *  set another IOSignal server, a device key and the board setting 'name'.
+ *  Write your Wi-Fi in WIFI_SSID and WIFI_PASS below, then upload.
  *  Then open https://remocon.kr in a browser on the same router.
+ *
+ *  web-setup/ holds the version that is set from a browser over USB (README.md: the differences).
  *
  *  [kr] 웹앱(remocon.kr)에서 Remocon8266 보드의 출력 3개를 3구 스위치로 제어하고,
  *       바뀐 상태와 누가 바꿨는지를 OLED에 보여 줍니다. SW1~SW3은 출력 토글, SW4는 접속 정보입니다.
+ *       WIFI_SSID, WIFI_PASS에 공유기 정보를 쓰고 업로드하세요.
  *
  *  Taeo Lee <sixgen@gmail.com>
  *  https://github.com/remocons/iosignal-arduino
  *  MIT License
  */
 
+#include <ESP8266WiFi.h>
 #include <IOSignal.h>
-#include <IOSignalConfig.h>
 #include <string.h>
 #include <Bounce2.h>
 #include <U8g2lib.h>
 #include <Wire.h>
-#include <IOSignalDevice.h>
 
 // Buttons
 #define BTN_UP     16   // D0  SW1 *EXTERNAL HARDWARE PULLUP
@@ -42,19 +42,13 @@
 #define OUT1       15   // D8  LED, NeoPixel, Servo or else.
 #define OUT2       12   // D6
 
-#define WIFI_ID  "WIFI_SSID"
-#define WIFI_KEY "WIFI_PASS"
+const char* WIFI_SSID = "WIFI_SSID";
+const char* WIFI_PASS = "WIFI_PASS";
+const char* IO_HOST = "io.iosignal.net";
+const uint16_t IO_PORT = 55488;
 
-#define SERVER_URL "io.iosignal.net"
-#define SERVER_PORT 55488
-
-IOSignalConfig config;
 WiFiClient client;
 IOSignal io;
-IOSignalDevice device(io);  // the connect sequence, the search reply, "?" and the text check
-// $name, the device name and its app tab ("name:category"): board setting 'name'. Empty uses the sketch's
-// default; without ':' there is no category (미분류). A change is sent at once.
-IOSignalSetting nameSetting(config, "name", "Name & category (name:category)", "Remocon8266:HOME");
 U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, /* reset=*/U8X8_PIN_NONE);
 
 // 1 means on, whatever the pin polarity.
@@ -71,20 +65,17 @@ char message[96] = "";           // the last @msg, shown until messageUntil
 unsigned long messageUntil = 0;
 bool infoPage = false;           // SW4: CID, IP and server instead of the states
 
-char nameText[64];               // $name as sent: the board setting 'name', formatted
-
-// Kept by the helper (for "?" and a reconnect) and sent when connected.
 void publishState() {
   char text[30];
   snprintf(text, sizeof(text), "s1=%c;s2=%c;s3=%c", states[0], states[1], states[2]);
-  device.state(text);
+  io.signal("@$state", text);
 }
 
 // ---------------------------------------------------------------- OLED
 void drawStates() {
   u8g2.setFont(u8g2_font_6x10_tf);
   u8g2.setCursor(0, 0);
-  if (!config.connected()) u8g2.print("Wi-Fi...");
+  if (WiFi.status() != WL_CONNECTED) u8g2.print("Wi-Fi...");
   else if (io.state != IO_READY) u8g2.print("Connecting...");
   else { u8g2.print("CID "); u8g2.print(io.cid); }
   for (uint8_t i = 0; i < 3; i++) {
@@ -111,11 +102,11 @@ void drawInfo() {
   u8g2.setCursor(0, 0);
   u8g2.print("CID  "); u8g2.print(io.state == IO_READY ? io.cid : "-");
   u8g2.setCursor(0, 13);
-  u8g2.print("IP   "); u8g2.print(config.connected() ? WiFi.localIP().toString() : "-");
+  u8g2.print("IP   "); u8g2.print(WiFi.status() == WL_CONNECTED ? WiFi.localIP().toString() : "-");
   u8g2.setCursor(0, 26);
-  u8g2.print("SRV  "); u8g2.print(config.host());
+  u8g2.print("SRV  "); u8g2.print(IO_HOST);
   u8g2.setCursor(0, 39);
-  u8g2.print("PORT "); u8g2.print(config.port());
+  u8g2.print("PORT "); u8g2.print(IO_PORT);
   u8g2.setCursor(0, 53);
   u8g2.print("SW4: back");
 }
@@ -167,26 +158,32 @@ void setOutput(uint8_t i, char value, const char* from) {
 void onReady() {
   Serial.print("onReady cid: ");
   Serial.println(io.cid);
-  device.onReady();  // subscribe "#search", $name, $ui, $state, "#notify"
+  io.subscribe("#search");  // the web app looks for devices with this
+  io.signal("@$name", "Remocon8266:HOME");  // "name:category"
+  io.signal("@$ui", "t=switch3.1");
+  publishState();
+  io.signal("#notify", io.cid);  // tell the apps that are already open
   show();
 }
 
-void onMessage(char* tag, uint8_t payloadType, uint8_t* payload, size_t payloadSize) {
+void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
+  if (strcmp(tag, "#search") == 0) {
+    io.signal("#notify", io.cid);
+    return;
+  }
+  // Use the payload as a string only when it is text that ends with a 0.
+  if (type != IOSignal::TEXT || !payload || !size || !memchr(payload, 0, size)) return;
+  const char* c = (const char*)payload;
   if (strcmp(tag, "@msg") == 0) {
-    // Ignore non-text or unterminated payloads before using string APIs.
-    const char* c = iosignal::textPayload(payloadType, payload, payloadSize);
-    if (!c) return;
     strncpy(message, c, sizeof(message) - 1);
     message[sizeof(message) - 1] = 0;
     messageUntil = millis() + 6000;
     show();
     return;
   }
-  // "#search" and "?" are answered in command(); it returns only a command for this device.
-  const char* c = device.command(tag, payloadType, payload, payloadSize);
-  if (!c) return;
+  if (strcmp(tag, "@") != 0) return;
 
-  // s1=1 sets an output, all=1 / all=0 sets all three (device rules). Unknown commands still get a reply.
+  // s1=1 sets an output, all=1 / all=0 sets all three (device rules). "?" and unknown commands get the state too.
   Serial.print("CMD ");
   Serial.println(c);
   int i = c[0] == 's' ? c[1] - '1' : -1;
@@ -220,33 +217,22 @@ void setup() {
   u8g2.enableUTF8Print();
   show();
 
-  // Wi-Fi, server and device key: set over USB, or the sketch values.
-  config.begin(Serial, "Remocon8266", WIFI_ID, WIFI_KEY);
-  nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) {
-    iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "Remocon8266");
-    device.name(nameText);  // sent at once when connected
-  });
-  config.setServer(SERVER_URL, SERVER_PORT);
-  config.printServer();
-  // $name "name:category" (the board setting 'name') and $ui; the helper sends them on ready.
-  iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "Remocon8266");
-  device.begin(nameText, "t=switch3.1");
-  publishState();  // kept: the first $state goes out on ready
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);  // the OLED and the buttons work before Wi-Fi connects, so do not wait here
+
   io.setRxBuffer(200);
   io.setLog([](const char* line) { Serial.println(line); });
   io.onReady(&onReady);
   io.onMessage(&onMessage);
-  if (config.key()) io.auth(config.key());  // a device key set over USB, else anonymous
-  io.begin(&client, config.host(), config.port());
+  // io.auth("ID_KEY");  // optional: your own device key ("id.key")
+  io.begin(&client, IO_HOST, IO_PORT);
 }
 
 bool wasConnected = false;
 uint8_t lastIoState = 255;
 
 void loop() {
-  config.loop();  // USB setup requests, Wi-Fi reconnect
-  const bool connected = config.connected();
+  const bool connected = WiFi.status() == WL_CONNECTED;
   if (connected) io.loop();
   if (connected != wasConnected || io.state != lastIoState) {  // the first line follows the connection
     wasConnected = connected;

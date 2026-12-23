@@ -6,7 +6,7 @@ UNO R3와 W5100 실드로 LED와 릴레이를 켜고 끕니다. 웹앱 카드와
 
 - 보드: Arduino UNO R3 (W5100 Ethernet 실드)
 - 네트워크: 유선 Ethernet, DHCP
-- 앱: https://remocon.kr 또는 IOSignal Desktop 장치 제어 화면
+- 앱: https://remocon.kr 또는 https://app.iosignal.net 장치 화면
 - 연동: bayo.tv: 버튼을 누르면 #screen playToggle을 받습니다
 
 ## 배선
@@ -46,7 +46,7 @@ UNO R3와 W5100 실드로 LED와 릴레이를 켜고 끕니다. 웹앱 카드와
 
 ## 참고
 
-- 플래시를 86% 씁니다(장치 키를 넣어도 86%, 장치 도우미 IOSignalDevice.h 포함). 4KB쯤 남습니다.
+- 플래시를 83% 씁니다(장치 키를 넣어도 83%). 5KB쯤 남습니다.
 - DHCP를 받지 못하면 재부팅해야 다시 시도합니다.
 
 ## 컴파일

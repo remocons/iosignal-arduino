@@ -20,8 +20,10 @@ iris 보드 한 대가 웹앱처럼 iris-basic 보드를 찾아 제어합니다.
 
 ## 사용 순서
 
+기본 소스 `iris-basic-controller.ino`의 순서입니다. 브라우저로 설치하고 설정하려면 아래 "두 소스의 차이"를 보세요.
+
 1. 보드 한 대에 iris-basic을 업로드합니다.
-2. 다른 보드에 이 스케치를 업로드하고, 두 보드 모두 같은 공유기의 Wi-Fi를 USB로 https://arduino.iosignal.net/wifi/ 에서 넣습니다(또는 스케치의 Wi-Fi 값).
+2. 다른 보드에 이 스케치를 업로드합니다. 두 스케치 모두 WIFI_SSID와 WIFI_PASS에 같은 공유기의 Wi-Fi 값을 씁니다.
 3. 제어기의 상태 LED가 켜지면 대상을 찾은 것입니다.
 4. 제어기 버튼을 누르면 두 보드의 LED가 함께 바뀝니다. 대상 보드 버튼이나 웹앱으로 바꿔도 제어기에 반영됩니다.
 
@@ -47,8 +49,30 @@ iris 보드 한 대가 웹앱처럼 iris-basic 보드를 찾아 제어합니다.
 - Wi-Fi 절전을 끄고(WiFi.setSleep(false)) TCP 지연 전송을 끕니다(setNoDelay). 절전이 켜져 있으면 받는 신호가 100~800ms 늦어집니다. 2026-11-09 측정: 명령에서 상태까지 213ms → 23ms.
 - IOSignal 9.6.0 이상이 필요합니다(unsubscribe()를 씁니다).
 
+## 두 소스의 차이
+
+- [`iris-basic-controller.ino`](iris-basic-controller.ino): 기본 소스(plain). Wi-Fi 라이브러리와 IOSignal만으로 접속하고, 설정값이 모두 코드에 있습니다. 코드를 읽고 고쳐 쓰기에 맞습니다.
+- [`web-setup/web-setup.ino`](web-setup/web-setup.ino): 웹 설정판. 도우미 `IOSignalConfig.h`로 Wi-Fi, 서버, 장치 키(id.key)를 브라우저에서 넣고 보드가 저장합니다. arduino.iosignal.net에서 설치하는 펌웨어는 이 소스로 만듭니다.
+
+| 항목 | 기본 소스 | web-setup |
+| --- | --- | --- |
+| Wi-Fi | 스케치 위쪽의 상수에 쓰고 업로드합니다 | USB로 연결한 브라우저에서 넣으면 보드가 저장합니다 |
+| 서버, 장치 키(id.key) | 스케치의 `io.begin()`과 `io.auth()`에 씁니다 | 브라우저에서 넣고, 비우면 스케치의 값을 씁니다 |
+| 값을 바꿀 때 | 스케치를 고쳐 다시 업로드합니다 | 다시 업로드하지 않고 브라우저에서 바꿉니다 |
+| 펌웨어 설치 | Arduino IDE나 arduino-cli로 컴파일해 올립니다 | 왼쪽 방법과, 예제 페이지의 "펌웨어 설치"(브라우저) 둘 다 됩니다 |
+| Wi-Fi 재접속 | 보드 코어의 자동 재접속에 맡깁니다 | `IOSignalConfig`가 다시 시도합니다 |
+| `_secrets.h` | 읽지 않습니다. 스케치의 상수에 씁니다 | 같은 폴더에 있으면 Wi-Fi 값과 장치 키를 읽습니다 |
+
+웹 설정판이 저장한 값(Wi-Fi, 서버, 장치 키, 설정)은 기본 소스가 읽지 않습니다. 기본 소스로 바꿔 올릴 때는 필요한 값을 코드에 씁니다.
+
+### 웹 설정판 사용 순서
+
+1. [예제 페이지](https://arduino.iosignal.net/examples/iosignal/iris-basic-controller/)에서 펌웨어를 설치하거나, `web-setup/web-setup.ino`를 열어 업로드합니다.
+2. USB로 연결한 채 https://arduino.iosignal.net/wifi/ 에서 Wi-Fi를 넣습니다(데스크톱 Chrome·Edge). 다른 IOSignal 서버, 장치 키, 위의 보드 설정도 같은 페이지에서 넣습니다.
+
 ## 컴파일
 
 ```sh
 arduino-cli compile --fqbn esp32:esp32:esp32c3 examples/iris-basic-controller
+arduino-cli compile --fqbn esp32:esp32:esp32c3 examples/iris-basic-controller/web-setup
 ```

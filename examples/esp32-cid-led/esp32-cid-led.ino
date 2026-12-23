@@ -1,15 +1,14 @@
 /*
-  ESP32: device discovery (remocon.kr), direct CID commands and state publication.
+  ESP32: CID LED control (remocon.kr).
+  The shortest device: found by the web app, with the buttons on, off, toggle.
   Wiring: GPIO 4 -> 330 ohm resistor -> LED anode; LED cathode -> GND.
-  Uses an external active-high LED; no assumption about onboard LEDs.
-  Wi-Fi: leave WIFI_SSID as it is and set it from https://arduino.iosignal.net/wifi/ over USB,
-  or write your SSID and password below (then the sketch values are used at every boot).
-  The same page can set another IOSignal server (host, port) and a device key (id.key);
-  those stored values win over IO_HOST, IO_PORT below. Without a key the board is anonymous.
+  Write your Wi-Fi in WIFI_SSID and WIFI_PASS, upload, then open https://remocon.kr on the same router.
+  web-setup/ holds the version that is set from a browser over USB (README.md: the differences).
+
+  [kr] ESP32에 연결한 LED를 웹앱에서 켜고 끕니다. WIFI_SSID, WIFI_PASS에 공유기 정보를 쓰고 업로드하세요.
 */
+#include <WiFi.h>
 #include <IOSignal.h>
-#include <IOSignalConfig.h>
-#include <IOSignalDevice.h>
 #include <string.h>
 
 const char* WIFI_SSID = "WIFI_SSID";
@@ -20,56 +19,59 @@ const uint8_t LED_PIN = 4;
 
 WiFiClient client;
 IOSignal io;
-IOSignalConfig config;
-IOSignalDevice device(io);  // the connect sequence, the search reply, "?" and the text check
-// $name, the device name and its app tab ("name:category"): board setting 'name'. Empty uses the sketch's
-// default; without ':' there is no category (미분류). A change is sent at once.
-IOSignalSetting nameSetting(config, "name", "Name & category (name:category)", "ESP32-LED:HOME");
-// $name "name:category" from the board setting 'name'. The helper keeps the pointer.
-char nameText[iosignal::NAME_BYTES + 1];
-void makeName() { iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "ESP32-LED"); }
 bool ledOn = false;
 
-void publishState() { device.state(ledOn ? "on=1" : "on=0"); }  // kept, and sent when connected
-
+// Runs after every connect and reconnect.
 void onReady() {
   Serial.print("READY CID: "); Serial.println(io.cid);
-  device.onReady(); // subscribe "#search", $name, $ui, $state, "#notify"
+  io.subscribe("#search");                       // an app looks for devices
+  io.signal("@$name", "ESP32-LED:HOME");         // name:category
+  io.signal("@$ui", "on,off,toggle");            // three buttons
+  io.signal("@$state", ledOn ? "on=1" : "on=0"); // the state now
+  io.signal("#notify", io.cid);                  // "I am here"
 }
 
 void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
-  // "#search" and "?" are answered in command(); it returns only a command for this device
-  // (NUL-terminated TEXT on "@"; anything else is dropped).
-  const char* command = device.command(tag, type, payload, size);
-  if (!command) return;
+  // An app searches: answer with the CID.
+  if (strcmp(tag, "#search") == 0) {
+    io.signal("#notify", io.cid);
+    return;
+  }
+
+  // Commands for this device arrive on "@". Read only NUL-terminated text as a string.
+  if (strcmp(tag, "@") != 0) return;
+  if (type != IOSignal::TEXT || !payload || !size || !memchr(payload, 0, size)) return;
+  const char* command = (const char*)payload;
+  Serial.print("COMMAND: "); Serial.println(command);
+
   if (strcmp(command, "on") == 0) ledOn = true;
   else if (strcmp(command, "off") == 0) ledOn = false;
   else if (strcmp(command, "toggle") == 0) ledOn = !ledOn;
   digitalWrite(LED_PIN, ledOn ? HIGH : LOW);
-  publishState(); // Sent for every command, unknown ones too: the app waits for it.
+
+  // Answer every command, also "?" (asks for the state) and unknown ones: the app waits for it.
+  io.signal("@$state", ledOn ? "on=1" : "on=0");
 }
 
 void setup() {
   Serial.begin(115200);
   pinMode(LED_PIN, OUTPUT);
   digitalWrite(LED_PIN, LOW);
-  config.begin(Serial, "ESP32-LED", WIFI_SSID, WIFI_PASS);
-  nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) { makeName(); device.name(nameText); }); // sent at once when connected
-  config.setServer(IO_HOST, IO_PORT);
-  config.printServer();
-  makeName();
-  device.begin(nameText, "on,off,toggle"); // $name and $ui: three buttons
-  device.setState("on=0");                 // the state at start
+
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  Serial.print("Wi-Fi: connecting");
+  while (WiFi.status() != WL_CONNECTED) { delay(500); Serial.print('.'); }
+  Serial.print("\nWi-Fi: "); Serial.println(WiFi.localIP());
+
   io.setRxBuffer(256);
-  io.setLog([](const char* line) { Serial.println(line); }); // e.g. no reply from a wrong port
+  io.setLog([](const char* line) { Serial.println(line); });
   io.onReady(onReady);
   io.onMessage(onMessage);
-  if (config.key()) io.auth(config.key()); // device key set over USB, or anonymous
-  io.begin(&client, config.host(), config.port());
+  // io.auth("ID_KEY"); // optional: your own device key ("id.key"); without it the board is anonymous
+  io.begin(&client, IO_HOST, IO_PORT);
 }
 
 void loop() {
-  config.loop(); // browser Wi-Fi setup over USB, reconnect while offline
-  if (config.connected()) io.loop();
+  if (WiFi.status() == WL_CONNECTED) io.loop(); // the ESP32 core rejoins a lost Wi-Fi by itself
 }

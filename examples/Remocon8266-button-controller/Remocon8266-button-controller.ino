@@ -2,53 +2,37 @@
  *  IOSignal device example: Remocon8266 controller for a 4-channel relay board
  *
  *  Controls a board running esp8266-relay4ch by its CID (DEFAULT_TARGET, a fixed
- *  CID from that board's device key). The target can change without new firmware:
+ *  CID from that board's device key). The target can change without new firmware, until a restart:
  *    - this board is a card in the web app, and its card sends "target=<cid>";
- *    - or from a CLI: remocon pub "<controller cid>@" "target=2001";
- *    - or over USB on the board settings page (https://arduino.iosignal.net/wifi/).
- *    It is the "target" setting (IOSignalSetting): kept in flash and used after a reboot.
- *    Clearing it on the settings page brings back DEFAULT_TARGET.
+ *    - or from a CLI: remocon pub "<controller cid>@" "target=2001".
  *  Buttons SW1-SW4 toggle relays 1-4, and a button on D6 (GPIO12, to GND) turns
- *  all relays off, or all on when every relay is off. Each button is a board setting
- *  (b1-b5, IOSignalButtons.h): empty keeps that default, "r2=1" always turns relay 2 on,
- *  "lamp1:toggle" controls another device, "#lab:s1" a group. Set them on the board
- *  settings page or remotely ("b5=all=0"). The OLED shows the target CID, the four relay
- *  states and this board's CID.
+ *  all relays off, or all on when every relay is off. The OLED shows the target CID, the
+ *  four relay states and this board's CID.
  *
- *  Wi-Fi: leave WIFI_SSID as it is and set it from https://arduino.iosignal.net/wifi/ over USB
- *  (the board keeps it), or put it in _secrets.h / edit WIFI_SSID and WIFI_PASS below (then the
- *  sketch values are used at every boot). The same page can set another IOSignal server and a
- *  device key (id.key); those stored values win over the sketch ones. Use a device key different
- *  from the relay board's (set it over USB, or SECRET_ID_KEY in this folder's _secrets.h).
+ *  Write your Wi-Fi in WIFI_SSID and WIFI_PASS and the relay board's CID in DEFAULT_TARGET, then upload.
+ *  A device key (io.auth) must be different from the relay board's.
+ *  web-setup/ holds the version that is set from a browser over USB, which keeps the target and what
+ *  each button does (README.md: the differences).
  *
  *  [kr] CID로 4채널 릴레이 보드를 제어합니다. 버튼 4개, D6 전체 버튼, OLED 상태 표시. 대상 CID는 앱이나 CLI로 바꿉니다.
- *  Wi-Fi는 USB로 연결해 https://arduino.iosignal.net/wifi/ 에서 넣을 수 있습니다.
+ *       WIFI_SSID, WIFI_PASS에 공유기 정보를, DEFAULT_TARGET에 릴레이 보드의 CID를 쓰고 업로드하세요.
  *
  *  Taeo Lee <sixgen@gmail.com>
  *  https://github.com/remocons/iosignal-arduino
  *  MIT License
  */
 
-#include <EEPROM.h>   // only to move a target saved by an older version of this sketch
+#include <ESP8266WiFi.h>
 #include <IOSignal.h>
-#include <IOSignalConfig.h>
-#include <IOSignalButtons.h>
+#include <Bounce2.h>
 #include <U8g2lib.h>
 #include <Wire.h>
 #include <string.h>
-#include <IOSignalDevice.h>
 
-// Wi-Fi values (and an optional device key) can go in _secrets.h next to this sketch,
-// which keeps them out of version control. Leave the placeholders to use the Wi-Fi set over USB.
-#if __has_include("_secrets.h")
-#include "_secrets.h"
-#endif
-#ifndef SECRET_WIFI_SSID
-#define SECRET_WIFI_SSID "WIFI_SSID"
-#define SECRET_WIFI_PASS "WIFI_PASS"
-#endif
-const char* WIFI_SSID = SECRET_WIFI_SSID;
-const char* WIFI_PASS = SECRET_WIFI_PASS;
+const char* WIFI_SSID = "WIFI_SSID";
+const char* WIFI_PASS = "WIFI_PASS";
+const char* IO_HOST = "io.iosignal.net";
+const uint16_t IO_PORT = 55488;
 
 // Buttons, in relay order: SW1 -> relay 1 ... SW4 -> relay 4.
 #define BTN_UP     16   // D0  SW1 *EXTERNAL HARDWARE PULLUP
@@ -75,72 +59,67 @@ const char* devicePanel =
 
 WiFiClient client;
 IOSignal io;
-IOSignalConfig config;
-IOSignalDevice device(io);  // the connect sequence, the search reply, "?" and the text check
-// $name, the device name and its app tab ("name:category"): board setting 'name'. Empty uses the sketch's
-// default; without ':' there is no category (미분류). A change is sent at once.
-IOSignalSetting nameSetting(config, "name", "Name & category (name:category)", "Relay Control:HOME");
-char nameText[64];  // $name as sent: the board setting 'name', formatted
-// The relay board's CID: a setting the browser shows and changes, and a remote command may change.
-IOSignalSetting targetSetting(config, "target", "Target CID", DEFAULT_TARGET, IOSignalSetting::CID, IOSignalSetting::REMOTE);
-// What each button does (empty: relay 1-4 toggles, and "all" for the D6 button). See IOSignalBinding.h.
-IOSignalSetting b1(config, "b1", "SW1 (empty: r1)", "", IOSignalSetting::TEXT, IOSignalSetting::REMOTE);
-IOSignalSetting b2(config, "b2", "SW2 (empty: r2)", "", IOSignalSetting::TEXT, IOSignalSetting::REMOTE);
-IOSignalSetting b3(config, "b3", "SW3 (empty: r3)", "", IOSignalSetting::TEXT, IOSignalSetting::REMOTE);
-IOSignalSetting b4(config, "b4", "SW4 (empty: r4)", "", IOSignalSetting::TEXT, IOSignalSetting::REMOTE);
-IOSignalSetting b5(config, "b5", "D6 button (empty: all)", "", IOSignalSetting::TEXT, IOSignalSetting::REMOTE);
-// GPIO16 has an external pull-up and no internal one.
-const IOSignalButtons::Button BUTTONS[] = {
-  { BTN_UP, &b1, INPUT }, { BTN_LEFT, &b2 }, { BTN_DOWN, &b3 }, { BTN_RIGHT, &b4 }, { BTN_ALL, &b5 }
-};
-IOSignalButtons buttons(io, targetSetting, BUTTONS, 5);
+Bounce2::Button buttons[5];
+const uint8_t BUTTON_PINS[] = { BTN_UP, BTN_LEFT, BTN_DOWN, BTN_RIGHT, BTN_ALL };
 U8G2_SSD1306_128X64_NONAME_F_HW_I2C u8g2(U8G2_R0, /* reset=*/U8X8_PIN_NONE);
 
-// Relay states of the target from its last $state ("----" while unknown).
-void relayStates(char states[5]) {
+char target[MAX_CID_LEN + 1];        // the relay board
+char targetState[MAX_CID_LEN + 8];   // "<target>@$state", the tag to watch
+char states[5] = "----";             // the relays from its last $state, "-" while unknown
+bool stateKnown = false;
+
+// Watches another relay board. "target=<cid>" is kept until a restart.
+void setTarget(const char* cid) {
+  if (!cid[0] || strlen(cid) > MAX_CID_LEN || strpbrk(cid, "@#$; ")) return;
+  if (targetState[0] && io.state == IO_READY) io.unsubscribe(targetState);
+  strcpy(target, cid);
+  snprintf(targetState, sizeof(targetState), "%s@$state", target);
+  stateKnown = false;
   strcpy(states, "----");
-  const char* state = buttons.state();
-  if (!state) return;
-  for (uint8_t i = 0; i < 4; i++) {
-    char key[3] = { 'r', char('1' + i), 0 }, v[2];
-    states[i] = iosignal::stateValue(state, key, v, sizeof(v)) && v[0] == '1' ? '1' : '0';
+  if (io.state == IO_READY) io.subscribe(targetState);  // the server sends the kept state at once
+  Serial.print("TARGET ");
+  Serial.println(target);
+}
+
+// "r1=0;r2=1;r3=0;r4=0", or "close" when the relay board disconnects.
+void readTarget(const char* text) {
+  stateKnown = strcmp(text, "close") != 0;
+  strcpy(states, stateKnown ? "0000" : "----");
+  for (uint8_t i = 0; stateKnown && i < 4; i++) {
+    const char key[] = { 'r', char('1' + i), '=', 0 };
+    const char* value = strstr(text, key);
+    if (value && value[3] == '1') states[i] = '1';
   }
 }
 
-// Older versions kept the target in EEPROM: a marker byte 0xA5, then the CID with its 0.
-// Moved once into the target setting, then the marker is cleared so a later reset to the
-// default is not undone. Remove this when no board runs the older version.
-void moveOldTarget() {
-  EEPROM.begin(32);
-  if (EEPROM.read(0) != 0xA5) { EEPROM.end(); return; }
-  char old[MAX_CID_LEN + 1];
-  uint8_t i = 0;
-  for (; i <= MAX_CID_LEN; i++) {
-    old[i] = EEPROM.read(1 + i);
-    if (!old[i]) break;
-  }
-  if (i <= MAX_CID_LEN && !targetSetting.isStored() && targetSetting.set(old)) {
-    Serial.print("TARGET moved from EEPROM: ");
-    Serial.println(old);
-  }
-  EEPROM.write(0, 0);
-  EEPROM.end();  // commits
+void sendToTarget(const char* command) {
+  io.signal2(target, "@", command);  // <target>@
+  Serial.print("SEND ");
+  Serial.println(command);
+}
+
+// Toggles send the opposite of the relay board's last state; nothing is sent before it is known.
+void toggleRelay(uint8_t i) {
+  if (!stateKnown) return;
+  const char command[] = { 'r', char('1' + i), '=', states[i] == '1' ? '0' : '1', 0 };
+  sendToTarget(command);
+}
+
+void toggleAll() {
+  if (stateKnown) sendToTarget(strchr(states, '1') ? "all=0" : "all=1");
 }
 
 // OLED: target line, four boxes (a filled box is a relay that is on), then this board's CID.
 void showState() {
-  char states[5];
-  relayStates(states);
-  const bool stateKnown = buttons.state() != nullptr;
   u8g2.clearBuffer();
   u8g2.setFont(u8g2_font_t0_13_mr);
   u8g2.setFontPosTop();
   u8g2.setCursor(0, 0);
-  if (!config.connected()) u8g2.print("Wi-Fi..");
+  if (WiFi.status() != WL_CONNECTED) u8g2.print("Wi-Fi..");
   else if (io.state != IO_READY) u8g2.print("Connecting..");
   else {
     u8g2.print("Relay ");
-    u8g2.print(buttons.target());
+    u8g2.print(target);
     if (!stateKnown) u8g2.print(" ?");
   }
   for (uint8_t i = 0; i < 4; i++) {
@@ -165,43 +144,53 @@ void showState() {
 }
 
 // The controller's own state for its card: target=the-cid;relays=0100;link=1
-// send false: only kept, for the helper to send in its place of the connect sequence.
-void publishState(bool send = true) {
-  char states[5], text[48];
-  relayStates(states);
-  snprintf(text, sizeof(text), "target=%s;relays=%s;link=%c", buttons.target(), states, buttons.state() ? '1' : '0');
-  if (send) device.state(text);  // kept, and sent when connected
-  else device.setState(text);
+void publishState() {
+  char text[48];
+  snprintf(text, sizeof(text), "target=%s;relays=%s;link=%c", target, states, stateKnown ? '1' : '0');
+  io.signal("@$state", text);
 }
 
-// A target state arrived or a setting changed (card, CLI or browser).
-void changed() {
-  showState();
-  publishState();
-}
-
+// Runs after every connect and reconnect.
 void onReady() {
   Serial.print("onReady cid: ");
   Serial.println(io.cid);
-  publishState(false);
-  device.onReady();  // subscribe "#search", $panel (before $ui, so it is kept when the app sees p=1), $name, $ui, $state, "#notify"
-  buttons.onReady(); // watches the target's $state: the server sends the kept one at once
+  stateKnown = false;
+  strcpy(states, "----");
+  io.subscribe("#search");  // the web app looks for devices with this
+  io.signal("@$panel", devicePanel);  // before $ui, so it is kept when the app sees p=1
+  io.signal("@$name", "Relay Control:HOME");  // "name:category"
+  io.signal("@$ui", "p=1;b=r1,r2,r3,r4,all");
+  publishState();
+  io.signal("#notify", io.cid);  // tell the apps that are already open
+  io.subscribe(targetState);     // the relay board's state: the server sends the kept one at once
   showState();
 }
 
 void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
-  if (buttons.onMessage(tag, type, payload, size)) return;  // the target's state (changed() follows)
-  // "#search" and "?" are answered in command(); it returns only a command for this device.
-  const char* text = device.command(tag, type, payload, size);
-  if (!text) return;
+  if (strcmp(tag, "#search") == 0) {
+    io.signal("#notify", io.cid);
+    return;
+  }
+  // Use the payload as a string only when it is text that ends with a 0.
+  if (type != IOSignal::TEXT || !payload || !size || !memchr(payload, 0, size)) return;
+  const char* text = (const char*)payload;
 
-  // Commands to this controller: target=<cid>, b1-b5 (press) or b1=... (a button's setting),
-  // and the card's r1-r4 and all, which toggle on the target. Every command gets the state as a reply.
+  if (strcmp(tag, targetState) == 0) {
+    readTarget(text);
+    showState();
+    publishState();
+    return;
+  }
+  if (strcmp(tag, "@") != 0) return;
+
+  // Commands to this controller: target=<cid>, and the card's r1-r4 and all, which toggle on the target.
+  // Every command gets the state as a reply, also "?" and unknown ones.
   Serial.print("CMD ");
   Serial.println(text);
-  if (!buttons.command(text) && (strcmp(text, "all") == 0 || (text[0] == 'r' && text[1] >= '1' && text[1] <= '4' && !text[2]))) {
-    buttons.run(text);
-  }
+  if (strncmp(text, "target=", 7) == 0) setTarget(text + 7);
+  else if (strcmp(text, "all") == 0) toggleAll();
+  else if (text[0] == 'r' && text[1] >= '1' && text[1] <= '4' && !text[2]) toggleRelay(text[1] - '1');
+  showState();
   publishState();
 }
 
@@ -210,52 +199,44 @@ void setup() {
   Serial.println();
   Serial.println("Remocon8266 relay control start");
 
+  for (uint8_t i = 0; i < 5; i++) {
+    buttons[i].attach(BUTTON_PINS[i], BUTTON_PINS[i] == BTN_UP ? INPUT : INPUT_PULLUP);  // GPIO16: external pull-up
+    buttons[i].interval(10);
+    buttons[i].setPressedState(LOW);
+  }
+  setTarget(DEFAULT_TARGET);
+
   u8g2.begin();
   showState();
 
-  // Stored Wi-Fi (set over USB), or the sketch values when they are not the placeholders.
-  config.begin(Serial, "Relay Control", WIFI_SSID, WIFI_PASS);
-  nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) {
-    iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "Relay Control");
-    device.name(nameText);  // sent at once when connected
-  });
-  config.setServer("io.iosignal.net", 55488);
-#ifdef SECRET_ID_KEY
-  config.setKey(SECRET_ID_KEY);
-#endif
-  config.printServer();
-  moveOldTarget();
-  // $name "name:category" (the board setting 'name') and $ui; the helper sends them on ready.
-  iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "Relay Control");
-  device.begin(nameText, "p=1;b=r1,r2,r3,r4,all");
-  device.panel(devicePanel);
-  buttons.onLog([](const char* line) { Serial.println(line); });
-  buttons.onChange(changed);
-  buttons.begin();
-  Serial.print("TARGET ");
-  Serial.println(buttons.target());
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
 
   io.setRxBuffer(256); // the target's state
   io.setLog([](const char* line) { Serial.println(line); }); // e.g. no reply from a wrong port
   io.onReady(&onReady);
   io.onMessage(&onMessage);
   // Use a key of its own: the same key as the relay board would log one of them out.
-  // Stored over USB first, then SECRET_ID_KEY, else anonymous.
-  if (config.key()) io.auth(config.key());
-  io.begin(&client, config.host(), config.port());
+  // io.auth("ID_KEY");  // optional: your own device key ("id.key")
+  io.begin(&client, IO_HOST, IO_PORT);
 }
 
 bool wasConnected = false;
+uint8_t lastIoState = 255;
 
 void loop() {
-  config.loop(); // Wi-Fi setup over USB, reconnect while offline
-  const bool connected = config.connected();
-  if (connected != wasConnected) {
+  const bool connected = WiFi.status() == WL_CONNECTED;
+  if (connected) io.loop();
+  if (connected != wasConnected || io.state != lastIoState) {  // the first line follows the connection
+    if (connected && !wasConnected) { Serial.print("IP: "); Serial.println(WiFi.localIP()); }
     wasConnected = connected;
-    if (connected) { Serial.print("IP: "); Serial.println(WiFi.localIP()); }
+    lastIoState = io.state;
     showState();
   }
-  if (connected) io.loop();
-  buttons.loop(); // SW1-SW4 and D6: each runs its setting (b1-b5)
+  for (uint8_t i = 0; i < 5; i++) {
+    buttons[i].update();
+    if (!buttons[i].pressed()) continue;
+    if (i < 4) toggleRelay(i);  // SW1-SW4
+    else toggleAll();           // D6
+  }
 }

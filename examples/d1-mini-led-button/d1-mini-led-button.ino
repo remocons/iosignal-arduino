@@ -5,138 +5,95 @@
  *    The built-in LED (GPIO2, active low) is the light.
  *    A button on GPIO14 (D5, to GND) toggles it.
  *
- *  Wi-Fi: upload, then set it over USB on https://arduino.iosignal.net/wifi/ (the board keeps it),
- *  or write it in the sketch (then the sketch values are used at every boot). The same page can
- *  set another IOSignal server and a device key.
- *  Then open https://remocon.kr in a browser on the same router.
+ *  Write your Wi-Fi in WIFI_SSID and WIFI_PASS, upload, then open https://remocon.kr
+ *  in a browser on the same router.
+ *  web-setup/ holds the version that is set from a browser over USB (README.md: the differences).
  *
  *  [kr] D1 mini의 내장 LED를 전등 타입으로 켜고 끕니다. D5 버튼으로도 토글합니다.
+ *       WIFI_SSID, WIFI_PASS에 공유기 정보를 쓰고 업로드하세요.
  *
  *  Taeo Lee <sixgen@gmail.com>
  *  https://github.com/remocons/iosignal-arduino
  *  MIT License
  */
 
+#include <ESP8266WiFi.h>
 #include <IOSignal.h>
-#include <IOSignalConfig.h>
-#include <string.h>
 #include <Bounce2.h>
-#include <IOSignalDevice.h>
-#define BUTTON_PIN    14
-#define BUILTIN_LED   2
+#include <string.h>
 
-Bounce2::Button aBtn = Bounce2::Button();
-IOSignalConfig config;
+const char* WIFI_SSID = "WIFI_SSID";
+const char* WIFI_PASS = "WIFI_PASS";
+const char* IO_HOST = "io.iosignal.net";
+const uint16_t IO_PORT = 55488;
+
+const uint8_t BUTTON_PIN = 14;
+const uint8_t LED_PIN = 2;  // on is LOW
+
 WiFiClient client;
 IOSignal io;
-IOSignalDevice device(io);  // the connect sequence, the search reply, "?" and the text check
-// $name, the device name and its app tab ("name:category"): board setting 'name'. Empty uses the sketch's
-// default; without ':' there is no category (미분류). A change is sent at once.
-IOSignalSetting nameSetting(config, "name", "Name & category (name:category)", "D1-mini:HOME");
-char nameText[64];  // $name as sent: the board setting 'name', formatted
+Bounce2::Button button;
+bool ledOn = false;
 
-// Kept by the helper (for "?" and a reconnect) and sent when connected.
-void publishState() { device.state(digitalRead(BUILTIN_LED) == LOW ? "on=1" : "on=0"); }
+void publishState() { io.signal("@$state", ledOn ? "on=1" : "on=0"); }
 
-void deviceOn(){
-  digitalWrite(BUILTIN_LED, LOW);
-  device.state("on=1");
+void setLed(bool on) {
+  ledOn = on;
+  digitalWrite(LED_PIN, on ? LOW : HIGH);
+  publishState();
 }
 
-void deviceOff(){
-  digitalWrite(BUILTIN_LED, HIGH);
-  device.state("on=0");
+// Runs after every connect and reconnect.
+void onReady() {
+  Serial.print("READY CID: ");
+  Serial.println(io.cid);
+  io.subscribe("#search");               // the web app looks for devices with this
+  io.signal("@$name", "D1-mini:HOME");   // "name:category"
+  io.signal("@$ui", "t=light.1");        // the official type
+  publishState();
+  io.signal("#notify", io.cid);          // tell the apps that are already open
 }
 
-void deviceToggle(){
-  int nextState = !digitalRead(BUILTIN_LED);
-  Serial.println( nextState);
-  digitalWrite(BUILTIN_LED, nextState);
-   if( !nextState){  // active low
-    deviceOn();
-   }else{
-    deviceOff();
-   }
+void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
+  if (strcmp(tag, "#search") == 0) {
+    io.signal("#notify", io.cid);
+    return;
+  }
+  if (strcmp(tag, "@") != 0) return;
+  // Use the payload as a string only when it is text that ends with a 0.
+  if (type != IOSignal::TEXT || !payload || !size || !memchr(payload, 0, size)) return;
+  const char* command = (const char*)payload;
+  Serial.print("COMMAND ");
+  Serial.println(command);
+
+  if (strcmp(command, "on") == 0) setLed(true);
+  else if (strcmp(command, "off") == 0) setLed(false);
+  else if (strcmp(command, "toggle") == 0) setLed(!ledOn);
+  else publishState();  // "?" and unknown commands get the state too
 }
 
-
-void setup() {  
-  pinMode( BUILTIN_LED , OUTPUT);
-  digitalWrite( BUILTIN_LED , HIGH);  //
-  
-  aBtn.attach( BUTTON_PIN, INPUT_PULLUP ); 
-  aBtn.interval(5); // debounce interval in milliseconds
-  aBtn.setPressedState(LOW); 
+void setup() {
+  pinMode(LED_PIN, OUTPUT);
+  digitalWrite(LED_PIN, HIGH);  // off
+  button.attach(BUTTON_PIN, INPUT_PULLUP);
+  button.interval(5);  // debounce, ms
+  button.setPressedState(LOW);
 
   Serial.begin(115200);
   Serial.println();
-  // Wi-Fi, server and device key: set over USB, or the sketch values.
-  config.begin( Serial, "D1-mini", "WIFI_SSID", "WIFI_PASS" );
-  nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) {
-    iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "D1-mini");
-    device.name(nameText);  // sent at once when connected
-  });
-  config.setServer( "io.iosignal.net", 55488 );
-  config.printServer();
-  // $name "name:category" (the board setting 'name') and $ui; the helper sends them on ready.
-  iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "D1-mini");
-  device.begin(nameText, "t=light.1");
-  device.setState("on=0");  // the first $state goes out on ready
-  io.setRxBuffer( 200 );
-  io.setLog( [](const char* line) { Serial.println(line); } );
-  io.onReady( &onReady );
-  io.onMessage( &onMessage );
-  if ( config.key() ) io.auth( config.key() ); // a device key set over USB, else anonymous
-  io.begin( &client, config.host(), config.port() );
-}
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);  // the button works before Wi-Fi connects, so do not wait here
 
+  io.setRxBuffer(200);
+  io.setLog([](const char* line) { Serial.println(line); });
+  io.onReady(onReady);
+  io.onMessage(onMessage);
+  // io.auth("ID_KEY");  // optional: your own device key ("id.key")
+  io.begin(&client, IO_HOST, IO_PORT);
+}
 
 void loop() {
-  config.loop(); // USB setup requests, Wi-Fi reconnect
-  if ( config.connected() ) io.loop();
-  aBtn.update();
-  if ( aBtn.pressed() ) {
-    deviceToggle();
-    Serial.println("button");
-    delay(100);
-  }  
-}
-
-void onReady()
-{
-  Serial.print("onReady cid: ");
-  Serial.println( io.cid );
-  device.onReady(); // subscribe "#search", $name, $ui, $state, "#notify"
-}
-
-void onMessage( char *tag, uint8_t payloadType, uint8_t* payload, size_t payloadSize)
-{
-  // signal message info
-  Serial.print(">> signal tag: " );
-  Serial.print( tag );
-  Serial.print(" type: " );
-  Serial.print( payloadType );
-  Serial.print(" size: " );
-  Serial.println( payloadSize );
-
-  if( iosignal::textPayload(payloadType, payload, payloadSize) ){
-    Serial.print("string payload: " );
-    Serial.println( (char *)payload  );
-  }
-
-  // "#search" and "?" are answered in command(); it returns only a command for this device
-  // (non-text and unterminated payloads are dropped there).
-  const char *command = device.command(tag, payloadType, payload, payloadSize);
-  if (!command) return;
-
-  if( strcmp(command, "on") == 0){
-    deviceOn();
-  }else if( strcmp(command, "off") == 0){
-    deviceOff();
-  }else if( strcmp(command, "toggle") == 0){
-    deviceToggle();
-  } else {
-    publishState(); // Unknown commands still get a reply.
-  }
+  if (WiFi.status() == WL_CONNECTED) io.loop();
+  button.update();
+  if (button.pressed()) setLed(!ledOn);
 }

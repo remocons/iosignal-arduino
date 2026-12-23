@@ -4,11 +4,12 @@
 //   GPIO21, 20, 10: group id 0-7    GPIO7, 6, 5: device id 0-7 -> name "iris<device id>"
 // Buttons: GPIO1 turns the whole group on or off, GPIO2 turns this board on or off.
 // The status LED (GPIO8) is on while the server connection is ready.
+// Write your Wi-Fi in WIFI_SSID and WIFI_PASS below, then upload.
+// web-setup/ holds the version that is set from a browser over USB (README.md: the differences).
 #include <FastLED.h>
+#include <WiFi.h>
 #include <IOSignal.h>
-#include <IOSignalConfig.h>
 #include <Bounce2.h>
-#include <IOSignalDevice.h>
 #include <string.h>
 #include <stdlib.h>
 // USB serial blocks when the cable is in but no monitor reads it.
@@ -17,40 +18,26 @@ void logLine(const char* a, const char* b) {
   if (Serial.availableForWrite() < (int)(strlen(a) + strlen(b) + 2)) return;
   Serial.print(a); Serial.println(b);
 }
-// Wi-Fi values (and an optional device key) can go in _secrets.h next to this sketch,
-// which keeps them out of version control. Leave the placeholders to use the Wi-Fi set over USB.
-#if __has_include("_secrets.h")
-#include "_secrets.h"
-#endif
-#ifndef SECRET_WIFI_SSID
-#define SECRET_WIFI_SSID "WIFI_SSID"
-#define SECRET_WIFI_PASS "WIFI_PASS"
-#endif
-const char* WIFI_SSID = SECRET_WIFI_SSID;
-const char* WIFI_PASS = SECRET_WIFI_PASS;
+const char* WIFI_SSID = "WIFI_SSID";
+const char* WIFI_PASS = "WIFI_PASS";
+const char* IO_HOST = "io.iosignal.net";
+const uint16_t IO_PORT = 55488;
 WiFiClient client;
 IOSignal io;
-// Wi-Fi, server and device key: set over USB on https://arduino.iosignal.net/wifi/, or the sketch values.
-IOSignalConfig config;
-IOSignalDevice device(io); // the connect sequence, the search reply, "?" and the text check
 void connectNetwork() {
-  config.begin(Serial, "Iris RGB", WIFI_SSID, WIFI_PASS);
-  makeInfo(); // again with the stored name setting: config.begin() loads it
-  config.setServer("io.iosignal.net", 55488);
-  config.printServer();
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS); // the buttons work before Wi-Fi connects, so do not wait here
   WiFi.setSleep(false); // Power save delays incoming signals by 100-800 ms.
   io.setRxBuffer(256);
   io.setCaps(IOSignal::CAP_RESUME); // without a key: keep the CID when the connection drops and comes back
   io.onReady(onReady);
   io.onMessage(onMessage);
   io.setLog([](const char* m) { logLine(m, ""); }); // e.g. a send that failed and reconnects
-  if (config.key()) io.auth(config.key()); // a device key set over USB, else anonymous
-  io.begin(&client, config.host(), config.port());
-  // No key: the app finds the CID by #search. It is new after a restart, or when the server does not resume.
+  // io.auth("ID_KEY"); // optional: your own device key ("id.key")
+  io.begin(&client, IO_HOST, IO_PORT);
 }
 void pollNetwork() {
-  config.loop(); // USB setup requests, Wi-Fi reconnect
-  if (config.connected()) {
+  if (WiFi.status() == WL_CONNECTED) {
     // Send each small signal at once instead of waiting for the previous ACK.
     if (client.connected() && !client.getNoDelay()) client.setNoDelay(true);
     io.loop();
@@ -63,16 +50,10 @@ const uint8_t DIP_PINS[] = {21, 20, 10, 7, 6, 5};
 CRGB leds[4];
 Bounce2::Button groupButton, selfButton;
 uint8_t groupId = 0, deviceId = 0;
-// $name, the device name and its app tab ("name:category"): board setting 'name'. Empty: "iris<device id>:iris G<group id>"
-// from the DIP switches; an empty name part (":Kitchen") keeps the DIP name.
-IOSignalSetting nameSetting(config, "name", "Name & category (empty: from DIP)", "");
-// $name "iris<device id>:<category>" and $ui "t=iris.2" (device rules v2). The helper keeps the pointer.
+// $name "iris<device id>:iris G<group id>" from the DIP switches.
 char deviceName[64];
 void makeInfo() {
-  char name[12], category[16];
-  snprintf(name, sizeof(name), "iris%u", deviceId);
-  snprintf(category, sizeof(category), "iris G%u", groupId);
-  iosignal::formatNameSetting(deviceName, sizeof(deviceName), nameSetting.value(), name, category);
+  snprintf(deviceName, sizeof(deviceName), "iris%u:iris G%u", deviceId, groupId);
 }
 char groupChannel[16]; // #iris-g<group id>: members only, carries "on" and "off".
 
@@ -109,8 +90,7 @@ CRGB hueColor(uint16_t h) {
 // reads as h or b. All four alike: on=1;h=30;b=50. Hues alike, levels not: on=1;h=30;b=80;b1=80;b2=0;b3=50;b4=50.
 // h is left out when the hues differ (each hN is sent); b is the brightest LED, so the all-brightness slider
 // never reads 0 while a LED is on, and each bN is sent when the levels differ.
-// send false: only kept, for the helper to send in its place of the connect sequence.
-void publishState(bool send = true) {
+void publishState() {
   for (uint8_t i = 0; i < 4; i++) {
     leds[i] = hueColor(hue[i]);
     leds[i].nscale8_video(level[i] * 255 / 100);
@@ -126,8 +106,7 @@ void publishState(bool send = true) {
     if (!sameHue) n += snprintf(text + n, sizeof(text) - n, ";h%u=%u", i + 1, hue[i]);
     if (!sameLevel) n += snprintf(text + n, sizeof(text) - n, ";b%u=%u", i + 1, level[i]);
   }
-  if (send) device.state(text); // kept, and sent when connected
-  else device.setState(text);
+  io.signal("@$state", text);
   logLine("STATE ", text);
 }
 
@@ -156,27 +135,32 @@ void applyCommand(const char* c) {
   }
 }
 
+// Runs after every connect and reconnect.
 void onReady() {
   logLine(io.resumed ? "READY same CID: " : "READY CID: ", io.cid);
   char rssi[8];
   snprintf(rssi, sizeof(rssi), "%d", WiFi.RSSI());
   logLine("RSSI dBm: ", rssi); // Below about -75 the link may stall.
   io.subscribe(groupChannel); // members only, not a device group: the sketch handles it
-  device.onReady();           // subscribe "#search", $name, $ui, the last $state, "#notify"
-  logLine("STATE ", device.lastState());
+  io.subscribe("#search");    // the web app looks for devices with this
+  io.signal("@$name", deviceName);
+  io.signal("@$ui", "t=iris.2"); // the official type
+  publishState();
+  io.signal("#notify", io.cid);  // tell the apps that are already open
 }
 void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
-  // "#search" and "?" are answered in command(); it returns only a command for this device.
-  const char* command = device.command(tag, type, payload, size);
-  if (command) {
-    logLine("COMMAND ", command);
-    applyCommand(command);
-    publishState(); // Also for unknown commands, so the app stops waiting.
+  if (strcmp(tag, "#search") == 0) { io.signal("#notify", io.cid); return; }
+  // Use the payload as a string only when it is text that ends with a 0.
+  if (type != IOSignal::TEXT || !payload || !size || !memchr(payload, 0, size)) return;
+  const char* text = (const char*)payload;
+  if (strcmp(tag, "@") == 0) {
+    logLine("COMMAND ", text);
+    applyCommand(text);
+    publishState(); // Also for "?" and unknown commands, so the app stops waiting.
     return;
   }
   if (strcmp(tag, groupChannel) != 0) return;
-  const char* text = iosignal::textPayload(type, payload, size);
-  if (text && (strcmp(text, "on") == 0 || strcmp(text, "off") == 0)) {
+  if (strcmp(text, "on") == 0 || strcmp(text, "off") == 0) {
     logLine("GROUP ", text);
     setAll(text[1] == 'n');
     publishState();
@@ -195,10 +179,6 @@ void setup() {
   }
   snprintf(groupChannel, sizeof(groupChannel), "#iris-g%u", groupId);
   makeInfo();
-  nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) { makeInfo(); device.name(deviceName); }); // sent at once when connected
-  device.begin(deviceName, "t=iris.2");
-  publishState(false); // the state at start
   logLine("iris rgb start: ", deviceName);
   groupButton.attach(GROUP_BUTTON, INPUT_PULLUP); groupButton.interval(10); groupButton.setPressedState(LOW);
   selfButton.attach(SELF_BUTTON, INPUT_PULLUP); selfButton.interval(10); selfButton.setPressedState(LOW);

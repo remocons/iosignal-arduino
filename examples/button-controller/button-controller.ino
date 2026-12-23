@@ -1,112 +1,116 @@
-// A controller with two buttons for another device: a 4-channel relay board, a light, a group...
-// What each button does is a board setting (IOSignalButtons.h, IOSignalBinding.h):
-//   target  the device to control (CID), e.g. the relay board's
-//   b1, b2  empty: the default (two buttons: all on, all off; or channel 1 and 2 of a 2-channel target)
-//           "r1"  toggle relay 1      "r2=1"  relay 2 on      "all"  all off when any is on, else all on
-//           "lamp1:toggle"  another device      "#lab:s2"  a group channel
-// Set them over USB on https://arduino.iosignal.net/wifi/ (with Wi-Fi), or remotely:
-//   remocon pub "<this cid>@" "b2=r3"      remocon pub "<this cid>@" "target=?k3vd"
-// The card in the web app shows the target and its state, and its b1 and b2 buttons press the buttons.
+// A controller with two buttons for another device: a 4-channel relay board, a switch, a light...
+// Button 1 sends all=1 (all channels on), button 2 all=0 (all off). For a light or a fan without
+// channels (r1, s1...) change COMMANDS to "on" and "off"; "r1=1" sets one channel.
+// Write your Wi-Fi in WIFI_SSID and WIFI_PASS and the device's CID in TARGET, then upload.
+// The card in the web app shows the target, and its b1 and b2 buttons press the buttons.
 // Buttons connect a pin to GND (internal pull-up).
+// web-setup/ holds the version that is set from a browser over USB, where each button can be bound to any
+//   action, other devices and group channels (README.md: the differences).
+#if defined(ESP8266)
+#include <ESP8266WiFi.h>
+#else
+#include <WiFi.h>
+#endif
 #include <IOSignal.h>
-#include <IOSignalConfig.h>
-// This board's $state holds the target and both settings: more than the helper's default 160 bytes.
-#define IOSIGNAL_DEVICE_STATE_MAX 200
-#include <IOSignalDevice.h>
-#include <IOSignalButtons.h>
+#include <Bounce2.h>
 #include <string.h>
 
 #if defined(ESP8266)
-const uint8_t PIN_B1 = 14, PIN_B2 = 12;   // D1 mini D5, D6
+const uint8_t BUTTON_PINS[] = { 14, 12 };  // D1 mini D5, D6
 #elif defined(CONFIG_IDF_TARGET_ESP32C3)
-const uint8_t PIN_B1 = 9, PIN_B2 = 10;    // GPIO 9 is the BOOT button on most C3 boards
+const uint8_t BUTTON_PINS[] = { 9, 10 };   // GPIO 9 is the BOOT button on most C3 boards
 #elif defined(CONFIG_IDF_TARGET_ESP32S3)
-const uint8_t PIN_B1 = 0, PIN_B2 = 4;     // GPIO 0 is the BOOT button
+const uint8_t BUTTON_PINS[] = { 0, 4 };    // GPIO 0 is the BOOT button
 #else
-const uint8_t PIN_B1 = 13, PIN_B2 = 14;
+const uint8_t BUTTON_PINS[] = { 13, 14 };
 #endif
 
 const char* WIFI_SSID = "WIFI_SSID";
 const char* WIFI_PASS = "WIFI_PASS";
+const char* IO_HOST = "io.iosignal.net";
+const uint16_t IO_PORT = 55488;
+
+const char* TARGET = "the-cid";                      // the CID of the device to control
+const char* COMMANDS[] = { "all=1", "all=0" };       // what button 1 and button 2 send
 
 WiFiClient client;
 IOSignal io;
-IOSignalConfig config;
-IOSignalDevice device(io);  // the connect sequence, the search reply, "?" and the text check
-// $name, the device name and its app tab ("name:category"): board setting 'name'. Empty uses the sketch's
-// default; without ':' there is no category (미분류). A change is sent at once.
-IOSignalSetting nameSetting(config, "name", "Name & category (name:category)", "Button Control:HOME");
-// The device to control, and what each button does to it (see the top of this file).
-IOSignalSetting target(config, "target", "Target CID", "the-cid", IOSignalSetting::CID, IOSignalSetting::REMOTE);
-IOSignalSetting b1(config, "b1", "Button 1 (empty: default)", "", IOSignalSetting::TEXT, IOSignalSetting::REMOTE);
-IOSignalSetting b2(config, "b2", "Button 2 (empty: default)", "", IOSignalSetting::TEXT, IOSignalSetting::REMOTE);
-const IOSignalButtons::Button BUTTONS[] = { { PIN_B1, &b1 }, { PIN_B2, &b2 } };
-IOSignalButtons buttons(io, target, BUTTONS, 2);
+Bounce2::Button buttons[2];
+bool linked = false;  // the target's state is known
+char targetState[MAX_CID_LEN + 8];  // "<target>@$state", the tag to watch
 
-// $name "name:category" from the board setting 'name'. The helper keeps the pointer.
-char nameText[iosignal::NAME_BYTES + 1];
-void makeName() { iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "Button Control"); }
-
-// The controller's own state: target=?k3vd;link=1;b1=r1;b2= (link: the target's state is known).
-// send false: only kept, for the helper to send in its place of the connect sequence.
-void publishState(bool send = true) {
-  char text[IOSIGNAL_DEVICE_STATE_MAX + 1];
-  snprintf(text, sizeof(text), "target=%s;link=%c;b1=%s;b2=%s", buttons.target(), buttons.state() ? '1' : '0',
-           buttons.valid(0) ? b1.value() : "?", buttons.valid(1) ? b2.value() : "?");
-  if (send) device.state(text);  // kept, and sent when connected
-  else device.setState(text);
+// The controller's own state: target=?k3vd;link=1
+void publishState() {
+  char text[40];
+  snprintf(text, sizeof(text), "target=%s;link=%c", TARGET, linked ? '1' : '0');
+  io.signal("@$state", text);
 }
 
-void stateChanged() { publishState(); }
+void press(uint8_t i) {
+  io.signal2(TARGET, "@", COMMANDS[i]);  // <target>@
+  Serial.print("BUTTON sends ");
+  Serial.println(COMMANDS[i]);
+}
 
+// Runs after every connect and reconnect.
 void onReady() {
   Serial.print("READY CID: ");
   Serial.println(io.cid);
-  publishState(false);
-  device.onReady();   // subscribe "#search", $name, $ui, $state, "#notify"
-  buttons.onReady();  // the targets' states
+  linked = false;
+  io.subscribe("#search");  // the web app looks for devices with this
+  io.signal("@$name", "Button Control:HOME");  // "name:category"
+  io.signal("@$ui", "b1,b2");  // the card's buttons press button 1 and 2
+  publishState();
+  io.signal("#notify", io.cid);  // tell the apps that are already open
+  io.subscribe(targetState);     // the server sends the kept state at once
 }
 
 void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
-  if (buttons.onMessage(tag, type, payload, size)) return;  // a target's state
-  // "#search" and "?" are answered in command(); it returns only a command for this board.
-  const char* text = device.command(tag, type, payload, size);
-  if (!text) return;
-  Serial.print("CMD ");
-  Serial.println(text);
-  buttons.command(text);  // b1, b2 (press), b1=..., b2=..., target=...
-  publishState();         // also for unknown commands, so the app stops waiting
+  if (strcmp(tag, "#search") == 0) {
+    io.signal("#notify", io.cid);
+    return;
+  }
+  // Use the payload as a string only when it is text that ends with a 0.
+  if (type != IOSignal::TEXT || !payload || !size || !memchr(payload, 0, size)) return;
+  const char* text = (const char*)payload;
+
+  if (strcmp(tag, targetState) == 0) {
+    linked = strcmp(text, "close") != 0;  // the server sends "close" when the target disconnects
+    Serial.print("TARGET ");
+    Serial.println(text);
+    publishState();
+  } else if (strcmp(tag, "@") == 0) {
+    if (strcmp(text, "b1") == 0) press(0);
+    else if (strcmp(text, "b2") == 0) press(1);
+    publishState();  // "?" and unknown commands get the state too
+  }
 }
 
 void setup() {
   Serial.begin(115200);
   Serial.println();
-  // Wi-Fi, server and device key: set over USB, or the sketch values.
-  config.begin(Serial, "Button Control", WIFI_SSID, WIFI_PASS);
-  nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) { makeName(); device.name(nameText); });  // sent at once when connected
-  config.setServer("io.iosignal.net", 55488);
-  config.printServer();
-  makeName();
-  device.begin(nameText, "b1,b2");  // $name and $ui: the card's buttons press button 1 and 2
+  for (uint8_t i = 0; i < 2; i++) {
+    buttons[i].attach(BUTTON_PINS[i], INPUT_PULLUP);
+    buttons[i].interval(10);  // debounce, ms
+    buttons[i].setPressedState(LOW);
+  }
+  snprintf(targetState, sizeof(targetState), "%s@$state", TARGET);
 
-  buttons.onLog([](const char* line) { Serial.println(line); });
-  buttons.onChange(stateChanged);
-  buttons.begin();
-  Serial.print("TARGET ");
-  Serial.println(buttons.target());
-  publishState(false);  // the state at start
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
 
-  io.setRxBuffer(256);  // the targets' states
+  io.setRxBuffer(256);  // the target's state
   io.setLog([](const char* line) { Serial.println(line); });
   io.onReady(onReady);
   io.onMessage(onMessage);
-  if (config.key()) io.auth(config.key());  // a device key set over USB, else anonymous
-  io.begin(&client, config.host(), config.port());
+  // io.auth("ID_KEY");  // optional: your own device key ("id.key")
+  io.begin(&client, IO_HOST, IO_PORT);
 }
 
 void loop() {
-  config.loop();  // USB setup requests, Wi-Fi reconnect
-  if (config.connected()) io.loop();
-  buttons.loop();
+  if (WiFi.status() == WL_CONNECTED) io.loop();
+  for (uint8_t i = 0; i < 2; i++) {
+    buttons[i].update();
+    if (buttons[i].pressed()) press(i);
+  }
 }

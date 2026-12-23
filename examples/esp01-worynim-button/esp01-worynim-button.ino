@@ -4,24 +4,18 @@
  *  A board for the ESP-01 with USB-C (USB serial), a button "SW IO3" and OLED, NEO and G4 pins.
  *  This sketch uses the button on GPIO3 (RX) only, and no other pin, to control another device by its
  *  CID: a 4-channel relay board (esp8266-relay4ch), an ESP-01 relay (esp01-relay-button), an iris board
- *  (iris-basic), a Remocon8266 board, a light or a group channel.
- *  Board settings (IOSignalButtons.h, IOSignalBinding.h):
- *    target  the device to control (CID)
- *    b1      empty: all channels off when any is on, else all on (a light or a fan: on/off)
- *            "s1"  toggle channel 1      "r2=1"  relay 2 on      "all=0"  all off
- *            "lamp1:toggle"  another device      "#lab:s2"  a group channel
- *  Remote changes: remocon pub "<this cid>@" "target=?k3vd"      remocon pub "<this cid>@" "b1=s2"
+ *  (iris-basic), a Remocon8266 board or a light.
+ *  A press turns all channels off when any is on, else all on (a light or a fan: off, on).
  *
- *  GPIO3 is the RX pin, so this sketch normally does not use serial.
- *  Setup mode: when the board keeps no Wi-Fi yet, or the button is held during the first 3 seconds
- *  after power on, serial is turned on and the button is not used until the next reset.
- *  Then set Wi-Fi, target and b1 over the USB-C port on https://arduino.iosignal.net/wifi/
- *  (the board keeps them); the page can also set another IOSignal server and a device key.
- *  Do not press the button in setup mode: it would pull the USB serial chip's TX line low.
+ *  Write your Wi-Fi in WIFI_SSID and WIFI_PASS and the device's CID in TARGET, then upload.
+ *  web-setup/ holds the version that is set from a browser over USB, where the button can also be bound to
+ *  one channel, another device or a group channel (README.md: the differences).
  *
- *  [kr] ESP01 worynim 버튼 보드(USB-C, 버튼 SW IO3)의 GPIO3 버튼 하나로 다른 장치를 제어합니다.
- *       다른 핀은 쓰지 않습니다. 대상과 버튼 동작은 보드 설정(target, b1)입니다.
- *       Wi-Fi가 없거나 켠 뒤 3초 안에 버튼을 누르고 있으면 설정 모드(시리얼 켜짐, 버튼 꺼짐)로 시작합니다.
+ *  GPIO3 is the RX pin, so this sketch does not use serial: the web app's card shows whether it works.
+ *
+ *  [kr] ESP01 worynim 버튼 보드(USB-C, 버튼 SW IO3)의 GPIO3 버튼 하나로 다른 장치를 켜고 끕니다.
+ *       WIFI_SSID, WIFI_PASS에 공유기 정보를, TARGET에 제어할 장치의 CID를 쓰고 업로드하세요.
+ *       GPIO3이 시리얼 RX라 시리얼은 쓰지 않습니다. 동작은 웹앱의 카드로 확인합니다.
  *
  *  Taeo Lee <sixgen@gmail.com>
  *  https://github.com/remocons/iosignal-arduino
@@ -32,120 +26,110 @@
  #error "Select an ESP8266 board (Generic ESP8266 Module for the ESP-01)."
 #endif
 
+#include <ESP8266WiFi.h>
 #include <IOSignal.h>
-#include <IOSignalConfig.h>
-#include <IOSignalButtons.h>
-#include <IOSignalDevice.h>
+#include <Bounce2.h>
 #include <string.h>
 
-#define BUTTON_PIN   3   // RX; the board's button "SW IO3" connects it to GND
+const char* WIFI_SSID = "WIFI_SSID";
+const char* WIFI_PASS = "WIFI_PASS";
+const char* IO_HOST = "io.iosignal.net";
+const uint16_t IO_PORT = 55488;
 
-#define WIFI_SSID    "WIFI_SSID"
-#define WIFI_PASS    "WIFI_PASS"
+const char* TARGET = "the-cid";  // the CID of the device to control
+const uint8_t BUTTON_PIN = 3;  // RX; the board's button "SW IO3" connects it to GND
 
 WiFiClient client;
 IOSignal io;
-IOSignalConfig config;
-IOSignalDevice device(io);  // the connect sequence, the search reply, "?" and the text check
-// $name, the device name and its app tab ("name:category"): board setting 'name'. Empty uses the sketch's
-// default; without ':' there is no category (미분류). A change is sent at once.
-IOSignalSetting nameSetting(config, "name", "Name & category (name:category)", "ESP01 Worynim:HOME");
-// The device to control, and what the button does to it (see the top of this file).
-IOSignalSetting target(config, "target", "Target CID", "the-cid", IOSignalSetting::CID, IOSignalSetting::REMOTE);
-IOSignalSetting b1(config, "b1", "Button (empty: all on/off)", "", IOSignalSetting::TEXT, IOSignalSetting::REMOTE);
-const IOSignalButtons::Button BUTTONS[] = { { BUTTON_PIN, &b1 } };
-IOSignalButtons buttons(io, target, BUTTONS, 1);
+Bounce2::Button button;
+bool linked = false;       // the target's state is known
+bool hasChannels = false;  // the target has channel keys (r1, s1...)
+bool targetOn = false;
+char targetState[MAX_CID_LEN + 8];  // "<target>@$state", the tag to watch
 
-bool setupMode = false;  // serial on GPIO1/GPIO3 instead of the button until the next reset
-
-char nameText[64];  // $name as sent: the board setting 'name', formatted
-
-// Whether the target is "on": the key b1 names, or for the default and "all" any channel (r1, s1, ...),
-// or the "on" key of a target without channels (a light, a fan).
-bool targetOn() {
-  iosignal::Action a;
-  if (!iosignal::parseAction(b1.value(), &a)) return false;
-  const char* state = buttons.state(a.target[0] ? a.target : buttons.target());
-  if (!state) return false;
-  char value[8];
-  if ((a.kind == iosignal::ACTION_TOGGLE || a.kind == iosignal::ACTION_SET) && iosignal::stateValue(state, a.key, value, sizeof(value)))
-    return strcmp(value, "1") == 0;
-  return iosignal::anyOn(state);
-}
-
-// The controller's own state: target=?k3vd;link=1;on=1;b1=s1 (link: the target's state is known).
-// send false: only kept, for the helper to send in its place of the connect sequence.
-void publishState(bool send = true) {
-  char text[160];
-  snprintf(text, sizeof(text), "target=%s;link=%c;on=%c;b1=%s", buttons.target(), buttons.state() ? '1' : '0',
-           targetOn() ? '1' : '0', buttons.valid(0) ? b1.value() : "?");
-  if (send) device.state(text);  // kept, and sent when connected
-  else device.setState(text);
-}
-
-void stateChanged() { publishState(); }
-
-void onReady() {
-  if (setupMode) {
-    Serial.print("READY CID: ");
-    Serial.println(io.cid);
+// Reads the channel keys (r1, r2... or s1, s2...) and "on" of a state such as "r1=1;r2=0".
+// Any channel at 1 counts as on; a light or a fan without channels uses its "on" key.
+void readTarget(const char* state) {
+  bool channels = false, anyChannel = false, onValue = false;
+  for (const char* p = state; p; p = strchr(p, ';')) {
+    if (*p == ';') p++;
+    const char* eq = strchr(p, '=');
+    if (!eq) break;
+    const size_t n = eq - p;
+    const bool one = eq[1] == '1';
+    if ((p[0] == 'r' || p[0] == 's') && isDigit(p[1]) && (n == 2 || (n == 3 && isDigit(p[2])))) {
+      channels = true;
+      anyChannel |= one;
+    } else if (n == 2 && strncmp(p, "on", 2) == 0) {
+      onValue = one;
+    }
   }
-  publishState(false);
-  device.onReady();   // subscribe "#search", $name, $ui, $state, "#notify"
-  buttons.onReady();
+  hasChannels = channels;
+  targetOn = channels ? anyChannel : onValue;
+}
+
+// The controller's own state: target=?k3vd;link=1;on=1
+void publishState() {
+  char text[48];
+  snprintf(text, sizeof(text), "target=%s;link=%c;on=%c", TARGET, linked ? '1' : '0', targetOn ? '1' : '0');
+  io.signal("@$state", text);
+}
+
+// Sends the opposite of the target's last state. Nothing is sent before that state is known.
+void press() {
+  if (!linked) return;
+  const char* command = hasChannels ? (targetOn ? "all=0" : "all=1") : (targetOn ? "off" : "on");
+  io.signal2(TARGET, "@", command);  // <target>@
+}
+
+// Runs after every connect and reconnect.
+void onReady() {
+  linked = targetOn = false;
+  io.subscribe("#search");  // the web app looks for devices with this
+  io.signal("@$name", "ESP01 Worynim:HOME");  // "name:category"
+  io.signal("@$ui", "b1");       // the card's button presses the button
+  publishState();
+  io.signal("#notify", io.cid);  // tell the apps that are already open
+  io.subscribe(targetState);     // the server sends the kept state at once
 }
 
 void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
-  if (buttons.onMessage(tag, type, payload, size)) return;  // a target's state (onChange publishes)
-  const char* command = device.command(tag, type, payload, size);
-  if (!command) return;      // "#search" and "?" are answered by the helper
-  buttons.command(command);  // b1 (press), b1=..., target=...
-  publishState();            // also for unknown commands, so the app stops waiting
+  if (strcmp(tag, "#search") == 0) {
+    io.signal("#notify", io.cid);
+    return;
+  }
+  // Use the payload as a string only when it is text that ends with a 0.
+  if (type != IOSignal::TEXT || !payload || !size || !memchr(payload, 0, size)) return;
+  const char* text = (const char*)payload;
+
+  if (strcmp(tag, targetState) == 0) {
+    linked = strcmp(text, "close") != 0;  // the server sends "close" when the target disconnects
+    readTarget(linked ? text : "");
+    publishState();
+  } else if (strcmp(tag, "@") == 0) {
+    if (strcmp(text, "b1") == 0) press();
+    publishState();  // "?" and unknown commands get the state too
+  }
 }
 
 void setup() {
-  // Wi-Fi, server and device key: stored over USB, or the sketch values. No serial yet.
-  config.begin("ESP01 Worynim", WIFI_SSID, WIFI_PASS);
-  nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) {
-    iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "ESP01 Worynim");
-    device.name(nameText);  // sent at once when connected
-  });
-  config.setServer("io.iosignal.net", 55488);
+  button.attach(BUTTON_PIN, INPUT_PULLUP);
+  button.interval(10);  // debounce, ms
+  button.setPressedState(LOW);
+  snprintf(targetState, sizeof(targetState), "%s@$state", TARGET);
 
-  // $name "name:category" (the board setting 'name') and $ui; the helper sends them on ready.
-  iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "ESP01 Worynim");
-  device.begin(nameText, "b1");
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
 
-  buttons.onChange(stateChanged);
-  buttons.begin();  // GPIO3 becomes an input with a pull-up
-
-  setupMode = !config.wifiStored() && strcmp(WIFI_SSID, "WIFI_SSID") == 0;
-  for (unsigned long start = millis(); !setupMode && millis() - start < 3000; delay(10)) {
-    if (digitalRead(BUTTON_PIN) == LOW) setupMode = true;
-  }
-  if (setupMode) {
-    Serial.begin(115200);  // takes GPIO1 and GPIO3 back for serial
-    config.attachSerial(Serial);
-    Serial.println();
-    Serial.println("ESP01 setup mode: set Wi-Fi, target and b1 on https://arduino.iosignal.net/wifi/");
-    Serial.println("The button works after a reset (without holding the button).");
-    config.printServer();
-    Serial.print("TARGET ");
-    Serial.println(buttons.target());
-    buttons.onLog([](const char* line) { Serial.println(line); });
-    io.setLog([](const char* line) { Serial.println(line); });
-  }
-
-  io.setRxBuffer(256);  // the targets' states
+  io.setRxBuffer(256);  // the target's state
   io.onReady(onReady);
   io.onMessage(onMessage);
-  if (config.key()) io.auth(config.key());  // a device key set over USB, else anonymous
-  io.begin(&client, config.host(), config.port());
+  // io.auth("ID_KEY");  // optional: your own device key ("id.key")
+  io.begin(&client, IO_HOST, IO_PORT);
 }
 
 void loop() {
-  config.loop();  // USB setup requests (setup mode), Wi-Fi reconnect
-  if (config.connected()) io.loop();
-  if (!setupMode) buttons.loop();  // in setup mode GPIO3 carries serial data, not presses
+  if (WiFi.status() == WL_CONNECTED) io.loop();
+  button.update();
+  if (button.pressed()) press();
 }

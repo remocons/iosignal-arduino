@@ -16,12 +16,13 @@
  *  Board: M5Cardputer, USB CDC On Boot: Enabled, Partition Scheme: Minimal SPIFFS (the Hangul font
  *  makes the program larger than the default 1.2 MB). Library: M5Cardputer (with M5Unified, M5GFX).
  *
- *  Wi-Fi: upload, then set it over USB on https://arduino.iosignal.net/wifi/ (the board keeps it),
- *  or write it in the sketch.
+ *  Write your Wi-Fi in WIFI_SSID and WIFI_PASS below, then upload.
+ *  web-setup/ holds the version that is set from a browser over USB (README.md: the differences).
  *
  *  [kr] #search로 같은 공유기의 장치를 찾아 분류 탭별 목록으로 보여 주고, 키보드로 골라 켜고 끄고
  *       값을 바꿉니다. 공식 타입은 그 타입의 조작(스위치, 슬라이더, 버튼)과 그림을, 예전 장치는
  *       버튼 목록을 보여 주고, 어떤 명령이든 직접 입력해 보낼 수 있습니다.
+ *       WIFI_SSID, WIFI_PASS에 공유기 정보를 쓰고 업로드하세요.
  *
  *  Taeo Lee <sixgen@gmail.com>
  *  https://github.com/remocons/iosignal-arduino
@@ -29,20 +30,19 @@
  */
 
 #include <M5Cardputer.h>
+#include <WiFi.h>
 #include <IOSignal.h>
-#include <IOSignalConfig.h>
-#include <IOSignalUi.h>
-#include <IOSignalBinding.h>
+#include <IOSignalUi.h>       // reads $name and $ui of the other devices
+#include <IOSignalBinding.h>  // reads their $state
 #include <string.h>
 
 struct Device;   // the Arduino builder puts function prototypes above the first function
 struct Control;
 
-#define WIFI_ID  "WIFI_SSID"
-#define WIFI_KEY "WIFI_PASS"
-
-#define SERVER_URL "io.iosignal.net"
-#define SERVER_PORT 55488
+const char* WIFI_SSID = "WIFI_SSID";
+const char* WIFI_PASS = "WIFI_PASS";
+const char* IO_HOST = "io.iosignal.net";
+const uint16_t IO_PORT = 55488;
 
 #define MAX_DEVICES 24
 #define MAX_TABS 8
@@ -50,11 +50,8 @@ struct Control;
 #define LIST_ROWS 6
 #define CONTROL_ROWS 6
 
-IOSignalConfig config;
 WiFiClient client;
 IOSignal io;
-// $name, the device name and its app tab ("name:category"): board setting 'name'.
-IOSignalSetting nameSetting(config, "name", "Name & category (name:category)", "Cardputer Remocon:HOME");
 M5Canvas canvas(&M5Cardputer.Display);
 
 // ---------------------------------------------------------------- colors
@@ -188,9 +185,7 @@ void rebuildTabs() {
 
 // ---------------------------------------------------------------- this board as a device
 void sendInfo() {
-  char name[64];
-  iosignal::formatNameSetting(name, sizeof(name), nameSetting.value(), "Cardputer Remocon");
-  io.signal("@$name", name);
+  io.signal("@$name", "Cardputer Remocon:HOME");  // "name:category"
   io.signal("@$ui", "scan");  // the card's button: search again
 }
 
@@ -827,18 +822,18 @@ void drawTyping() {
 void show() {
   canvas.fillSprite(C_BG);
   canvas.setTextDatum(top_left);
-  if (!config.connected()) {
+  if (WiFi.status() != WL_CONNECTED) {
     drawHeader("Cardputer Remocon");
     canvas.setTextColor(C_TEXT);
     canvas.drawString("Wi-Fi 연결 중...", 8, 40);
     canvas.setTextColor(C_DIM);
-    canvas.drawString("설정: arduino.iosignal.net/wifi", 8, 64);
+    canvas.drawString(WIFI_SSID, 8, 64);
   } else if (io.state != IO_READY) {
     drawHeader("Cardputer Remocon");
     canvas.setTextColor(C_TEXT);
     canvas.drawString("서버 접속 중...", 8, 40);
     canvas.setTextColor(C_DIM);
-    canvas.drawString(config.host(), 8, 64);
+    canvas.drawString(IO_HOST, 8, 64);
   } else if (screen == LIST || openIndex < 0) drawList();
   else if (screen == DEVICE) drawDevice();
   else drawTyping();
@@ -998,17 +993,15 @@ void setup() {
                 (int)M5Cardputer.Display.height(), (int)M5Cardputer.Display.getRotation());
   show();
 
-  config.begin(Serial, "Cardputer Remocon", WIFI_ID, WIFI_KEY);
-  nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) { if (io.state == IO_READY) sendInfo(); });
-  config.setServer(SERVER_URL, SERVER_PORT);
-  config.printServer();
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);  // the display shows the progress, so do not wait here
+
   io.setRxBuffer(1024);  // panels, views and long states (bayo.tv sends the video details)
   io.setLog([](const char* line) { Serial.println(line); });
   io.onReady(&onReady);
   io.onMessage(&onMessage);
-  if (config.key()) io.auth(config.key());  // a device key set over USB, else anonymous
-  io.begin(&client, config.host(), config.port());
+  // io.auth("ID_KEY");  // optional: your own device key ("id.key")
+  io.begin(&client, IO_HOST, IO_PORT);
 }
 
 bool wasConnected = false;
@@ -1018,8 +1011,7 @@ unsigned long drawnAt = 0;
 
 void loop() {
   M5Cardputer.update();
-  config.loop();  // USB setup requests, Wi-Fi reconnect
-  const bool connected = config.connected();
+  const bool connected = WiFi.status() == WL_CONNECTED;
   if (connected) io.loop();
   if (connected != wasConnected || io.state != lastIoState) {
     wasConnected = connected;

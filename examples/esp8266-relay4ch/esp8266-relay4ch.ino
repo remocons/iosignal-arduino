@@ -7,212 +7,122 @@
  *    routers that do not know the state.
  *    A push button between IO5 (GPIO5) and GND toggles all relays: if any relay is on,
  *    all turn off, otherwise all turn on. It works without the server too.
- *    Its $name is the board setting "name" ("Relay4CH:HOME" by default); Remocon8266-button-controller can control this board.
  *
- *  Setup: connect a USB-TTL adapter to the programming port, hold IO0 to GND while
- *  resetting, upload, then release IO0 and reset. Set Wi-Fi over the same adapter on
- *  https://arduino.iosignal.net/wifi/ (the board keeps it), or put it (and an optional device
- *  key) in _secrets.h / edit WIFI_SSID and WIFI_PASS below. The page can also set another
- *  IOSignal server and a device key.
+ *  Setup: write your Wi-Fi in WIFI_SSID and WIFI_PASS. Connect a USB-TTL adapter to the
+ *  programming port, hold IO0 to GND while resetting, upload, then release IO0 and reset.
+ *  Then open https://remocon.kr in a browser on the same router.
+ *  web-setup/ holds the version that is set from a browser over USB (README.md: the differences).
  *
  *  [kr] ESP-12F 4채널 릴레이 보드를 relay4 타입으로 제어합니다. 업로드할 때 IO0을 GND에 연결합니다.
  *       IO5와 GND 사이의 버튼을 누르면 릴레이 전체를 토글합니다(하나라도 켜져 있으면 모두 끔).
+ *       WIFI_SSID, WIFI_PASS에 공유기 정보를 쓰고 업로드하세요.
  *
  *  Taeo Lee <sixgen@gmail.com>
  *  https://github.com/remocons/iosignal-arduino
  *  MIT License
  */
 
-
-#include <Arduino.h>
+#include <ESP8266WiFi.h>
 #include <IOSignal.h>
-#include <IOSignalConfig.h>
-#include <IOSignalDevice.h>
 #include <Bounce2.h>
+#include <string.h>
 
-#define BUTTON_PIN 5  // IO5 on the IO header; the other side of the button goes to GND
+const char* WIFI_SSID = "WIFI_SSID";
+const char* WIFI_PASS = "WIFI_PASS";
+const char* IO_HOST = "io.iosignal.net";
+const uint16_t IO_PORT = 55488;
 
-// Wi-Fi values (and an optional device key) can go in _secrets.h next to this sketch,
-// which keeps them out of version control. Leave the placeholders to use the Wi-Fi set over USB.
-#if __has_include("_secrets.h")
-#include "_secrets.h"
-#endif
-#ifndef SECRET_WIFI_SSID
-#define SECRET_WIFI_SSID "WIFI_SSID"
-#define SECRET_WIFI_PASS "WIFI_PASS"
-#endif
-const char* WIFI_SSID = SECRET_WIFI_SSID;
-const char* WIFI_PASS = SECRET_WIFI_PASS;
+const uint8_t BUTTON_PIN = 5;  // IO5 on the IO header; the other side of the button goes to GND
+const uint8_t PINS[] = { 2, 13, 12, 14, 16 };  // 0: the built-in LED, 1-4: the relays
 
 WiFiClient client;
-IOSignalConfig config;
 IOSignal io;
-IOSignalDevice device(io);  // the connect sequence, the search reply, "?" and the text check
-// $name, the device name and its app tab ("name:category"): board setting 'name'. Empty uses the sketch's
-// default; without ':' there is no category (미분류). A change is sent at once.
-IOSignalSetting nameSetting(config, "name", "Name & category (name:category)", "Relay4CH:HOME");
-char nameText[64];  // $name as sent: the board setting 'name', formatted
+Bounce2::Button button;
+char states[] = "10000";  // the pin levels, in the order of PINS (the LED is off at HIGH)
 
-Bounce2::Button aBtn = Bounce2::Button();
-
-char states[] = "10000";
-char last_states[] = "10000";
-uint8_t pinMap[] = { 2, 13, 12, 14, 16};
-
-
-// Kept by the helper (for "?" and a reconnect) and sent when connected.
 void publishState() {
   char text[32];
   snprintf(text, sizeof(text), "r1=%c;r2=%c;r3=%c;r4=%c", states[1], states[2], states[3], states[4]);
-  device.state(text);
+  io.signal("@$state", text);
 }
 
-void stateChange(int i){
-  //local
-  char state = states[i];
-  if( state != last_states[i] ){
-    digitalWrite( pinMap[i] , states[i] - '0' );
-    last_states[i] = state;
-  }
-  Serial.print("states: ");
-  Serial.println( states);
+void setOutput(uint8_t i, char value) {
+  states[i] = value;
+  digitalWrite(PINS[i], value == '1' ? HIGH : LOW);
+}
 
-  // for remote peers.
+void setAll(char value) {
+  for (uint8_t i = 1; i <= 4; i++) setOutput(i, value);
+}
+
+void toggle(uint8_t i) { setOutput(i, states[i] == '1' ? '0' : '1'); }
+
+// Any relay on turns all off, otherwise all on.
+void toggleAll() { setAll(strcmp(states + 1, "0000") == 0 ? '1' : '0'); }
+
+// Runs after every connect and reconnect.
+void onReady() {
+  Serial.print("READY CID: ");
+  Serial.println(io.cid);
+  io.subscribe("#search");                // the web app looks for devices with this
+  io.signal("@$name", "Relay4CH:HOME");   // "name:category"
+  io.signal("@$ui", "t=relay4.1");        // the official type
   publishState();
+  io.signal("#notify", io.cid);           // tell the apps that are already open
 }
 
-
-// Sets relays 1-4 to '0' or '1' and sends the state once.
-void setAll(char state){
-  for(int i = 1; i <= 4; i++){
-    states[i] = state;
-    if( states[i] != last_states[i] ){
-      digitalWrite( pinMap[i], states[i] - '0' );
-      last_states[i] = states[i];
-    }
+void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
+  if (strcmp(tag, "#search") == 0) {
+    io.signal("#notify", io.cid);
+    return;
   }
-  Serial.print("states: ");
-  Serial.println( states);
-  publishState();
+  if (strcmp(tag, "@") != 0) return;
+  // Use the payload as a string only when it is text that ends with a 0.
+  if (type != IOSignal::TEXT || !payload || !size || !memchr(payload, 0, size)) return;
+  const char* c = (const char*)payload;
+  Serial.print("COMMAND ");
+  Serial.println(c);
+
+  if (c[0] == 'r' && c[1] >= '1' && c[1] <= '4' && c[2] == '=' && (c[3] == '0' || c[3] == '1') && !c[4]) {
+    setOutput(c[1] - '0', c[3]);
+  } else if (strcmp(c, "all=1") == 0 || strcmp(c, "all=0") == 0) {
+    setAll(c[4]);
+  // The name commands below are for IR routers, which do not know the state.
+  } else if (strcmp(c, "L") == 0) {
+    toggle(0);
+  } else if (c[0] >= 'A' && c[0] <= 'D' && !c[1]) {
+    toggle(c[0] - 'A' + 1);
+  }
+  publishState();  // "?" and unknown commands get the state too
 }
-
-// The button: any relay on turns all off, otherwise all on (like the all command of a controller).
-void toggleAll(){
-  bool anyOn = false;
-  for(int i = 1; i <= 4; i++) if( states[i] == '1' ) anyOn = true;
-  setAll( anyOn ? '0' : '1' );
-}
-
-void toggle(int i){
-  char state = states[i];
-   if( state == '1'){
-      states[i] = '0';
-   }else{
-      states[i] = '1';
-   }
-   stateChange(i);
-}
-
-
 
 void setup() {
-  pinMode(LED_BUILTIN, OUTPUT);
-  digitalWrite(LED_BUILTIN, HIGH);
-
-  pinMode(12, OUTPUT);
-  digitalWrite(12, LOW);
-  pinMode(13, OUTPUT);
-  digitalWrite(13, LOW);
-  pinMode(14, OUTPUT);
-  digitalWrite(14, LOW);
-  pinMode(16, OUTPUT);
-  digitalWrite(16, LOW);
-
-  aBtn.attach( BUTTON_PIN, INPUT_PULLUP );
-  aBtn.interval(5); // debounce interval in milliseconds
-  aBtn.setPressedState(LOW);
-
+  for (uint8_t i = 0; i < 5; i++) {
+    pinMode(PINS[i], OUTPUT);
+    digitalWrite(PINS[i], states[i] == '1' ? HIGH : LOW);
+  }
+  button.attach(BUTTON_PIN, INPUT_PULLUP);
+  button.interval(5);  // debounce, ms
+  button.setPressedState(LOW);
 
   Serial.begin(115200);
   Serial.println();
-  // Wi-Fi, server and device key: set over USB, or the sketch values.
-  config.begin( Serial, "Relay4CH", WIFI_SSID, WIFI_PASS );
-  nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) {
-    iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "Relay4CH");
-    device.name(nameText);  // sent at once when connected
-  });
-#ifdef SECRET_ID_KEY
-  config.setKey( SECRET_ID_KEY ); // optional key (id.key) from _secrets.h; one set over USB wins
-#endif
-  config.setServer( "io.iosignal.net", 55488 );
-  config.printServer();
-  // $name "name:category" (the board setting 'name') and $ui; the helper sends them on ready.
-  iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "Relay4CH");
-  device.begin(nameText, "t=relay4.1");
-  publishState();  // kept: the first $state goes out on ready
-  io.setRxBuffer( 200 );
-  io.setLog( [](const char* line) { Serial.println(line); } );
-  io.onReady( &onReady );
-  io.onMessage( &onMessage );
-  if ( config.key() ) io.auth( config.key() ); // a device key set over USB, else anonymous
-  io.begin( &client, config.host(), config.port() );
-}
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);  // the button works before Wi-Fi connects, so do not wait here
 
+  io.setRxBuffer(200);
+  io.setLog([](const char* line) { Serial.println(line); });
+  io.onReady(onReady);
+  io.onMessage(onMessage);
+  // io.auth("ID_KEY");  // optional: your own device key ("id.key"); the CID then stays the same
+  io.begin(&client, IO_HOST, IO_PORT);
+}
 
 void loop() {
-    aBtn.update();
-    if( aBtn.pressed() ) toggleAll(); // works offline; the state is sent only while connected
-    config.loop(); // USB setup requests, Wi-Fi reconnect
-    if ( config.connected() ) io.loop();
-}
-
-
-void onReady()
-{
-  Serial.print("onReady cid: ");
-  Serial.println( io.cid );
-  device.onReady(); // subscribe "#search", $name, $ui, $state, "#notify"
-}
-
-void onMessage( char *tag, uint8_t payloadType, uint8_t* payload, size_t payloadSize)
-{
-
-  // signal message info
-  Serial.print(">> signal tag: " );
-  Serial.print( tag );
-  Serial.print(" type: " );
-  Serial.print( payloadType );
-  Serial.print(" size: " );
-  Serial.println( payloadSize );
-
-  if( iosignal::textPayload(payloadType, payload, payloadSize) ){
-    Serial.print("string payload: " );
-    Serial.println( (char *)payload  );
-  }
-
-  // "#search" and "?" are answered in command(); it returns only a command for this device
-  // (non-text and unterminated payloads are dropped there).
-  const char *c = device.command(tag, payloadType, payload, payloadSize);
-  if (!c) return;
-
-  if( c[0] == 'r' && c[1] >= '1' && c[1] <= '4' && c[2] == '=' && (c[3] == '0' || c[3] == '1') && c[4] == 0 ){
-    states[c[1] - '0'] = c[3];
-    stateChange(c[1] - '0');
-  }else if( strcmp(c, "all=1") == 0 || strcmp(c, "all=0") == 0 ){
-    setAll(c[4]);
-  // The name commands below are for IR routers, which do not know the state.
-  }else if( strcmp(c, "L") == 0){
-    toggle(0);
-  }else if( strcmp(c, "A") == 0){
-    toggle(1);
-  }else if( strcmp(c, "B") == 0){
-    toggle(2);
-  }else if( strcmp(c, "C") == 0){
-    toggle(3);
-  }else if( strcmp(c, "D") == 0){
-    toggle(4);
-  }else{
-    publishState(); // Unknown commands still get a reply.
+  if (WiFi.status() == WL_CONNECTED) io.loop();
+  button.update();
+  if (button.pressed()) {
+    toggleAll();
+    publishState();
   }
 }

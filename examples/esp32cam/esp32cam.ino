@@ -1,45 +1,35 @@
 // ESP32-CAM (AI Thinker) camera for https://remocon.kr: the device card shows its pictures (type camera.1).
 // Pictures go as binary JPEG on <cid>@image (not kept by the server). With an E2E key they are encrypted
 // end to end (signal_e2e) and the card needs the same key; without one they are plain JPEG.
-// Board settings over USB on https://arduino.iosignal.net/wifi/: Wi-Fi, server, device key, and
-//   name (the device name and app tab, "name:category"), e2e_key (secret, never shown again), interval (ms between pictures).
+// Write your Wi-Fi in WIFI_SSID and WIFI_PASS, and the key in E2E_KEY, then upload.
+// web-setup/ holds the version that is set from a browser over USB (README.md: the differences).
 // Commands on <cid>@: on, off, toggle, interval=<ms>. Sending starts off at every boot. State: on=0;interval=1000
 #include "esp_camera.h"
+#include <WiFi.h>
 #include <IOSignal.h>
-#include <IOSignalConfig.h>
-#include <IOSignalDevice.h>
+#include <stdlib.h>
 #include <string.h>
 
 const char* WIFI_SSID = "WIFI_SSID";
 const char* WIFI_PASS = "WIFI_PASS";
+const char* IO_HOST = "io.iosignal.net";
+const uint16_t IO_PORT = 55488;
 
 WiFiClient client;
 IOSignal io;
-IOSignalConfig config;
-IOSignalDevice device(io);  // the connect sequence, the search reply, "?" and the text check
-
-// $name, the device name and its app tab ("name:category"): board setting 'name'. Empty uses the sketch's
-// default; without ':' there is no category (미분류). A change is sent at once.
-IOSignalSetting nameSetting(config, "name", "Name & category (name:category)", "ESP32-CAM:HOME");
-// Empty: plain JPEG. Set it on the board settings page and type the same key on the remocon.kr card.
-IOSignalSetting e2eKey(config, "e2e_key", "E2E key (empty: plain)", "", IOSignalSetting::TEXT, IOSignalSetting::SECRET);
-// Milliseconds between pictures. The app's interval command changes it too and the board keeps it.
-IOSignalSetting interval(config, "interval", "Interval ms (100-60000)", "1000", IOSignalSetting::INT, IOSignalSetting::REMOTE);
+// The key that encrypts the pictures; type the same key on the remocon.kr card.
+// Empty: the pictures go as plain JPEG.
+const char* E2E_KEY = "";
+unsigned long intervalMs = 1000;  // between pictures; the app's interval command changes it until a restart
 
 bool sending = false;     // on/off from the app; every boot starts with sending off
 bool cameraReady = false;
 unsigned long lastShot = 0;
 
-// $name "name:category" from the board setting 'name'. The helper keeps the pointer.
-char nameText[iosignal::NAME_BYTES + 1];
-void makeName() { iosignal::formatNameSetting(nameText, sizeof(nameText), nameSetting.value(), "ESP32-CAM"); }
-
-// send false: only kept, for the helper to send in its place of the connect sequence.
-void publishState(bool send = true) {
+void publishState() {
   char text[40];
-  snprintf(text, sizeof(text), "on=%c;interval=%ld", sending ? '1' : '0', interval.toInt());
-  if (send) device.state(text);  // kept, and sent when connected
-  else device.setState(text);
+  snprintf(text, sizeof(text), "on=%c;interval=%ld", sending ? '1' : '0', (long)intervalMs);
+  io.signal("@$state", text);
 }
 
 // ====== ESP32-CAM (AI Thinker) pins ======
@@ -96,61 +86,72 @@ void sendPicture() {
     Serial.println("Camera capture failed");
     return;
   }
-  if (e2eKey.value()[0]) io.signal_e2e("@image", fb->buf, fb->len, e2eKey.value());
+  if (E2E_KEY[0]) io.signal_e2e("@image", fb->buf, fb->len, E2E_KEY);
   else io.signal("@image", fb->buf, fb->len);
   esp_camera_fb_return(fb);
 }
 
+// "interval=2000": 100 to 60000 ms. Anything else keeps the value.
+void setIntervalText(const char* text) {
+  char* end;
+  const long ms = strtol(text, &end, 10);
+  if (end != text && !*end && ms >= 100 && ms <= 60000) intervalMs = ms;
+}
+
+// Runs after every connect and reconnect.
 void onReady() {
   Serial.print("READY CID: ");
   Serial.println(io.cid);
-  device.onReady();  // subscribe "#search", $name, $ui, $state, "#notify"
+  io.subscribe("#search");  // the web app looks for devices with this
+  io.signal("@$name", "ESP32-CAM:HOME");  // "name:category"
+  io.signal("@$ui", "t=camera.1");
+  publishState();
+  io.signal("#notify", io.cid);  // tell the apps that are already open
 }
 
 void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
-  // "#search" and "?" are answered in command(); it returns only a command for this device.
-  const char* command = device.command(tag, type, payload, size);
-  if (!command) return;
+  if (strcmp(tag, "#search") == 0) {
+    io.signal("#notify", io.cid);
+    return;
+  }
+  if (strcmp(tag, "@") != 0) return;
+  // Use the payload as a string only when it is text that ends with a 0.
+  if (type != IOSignal::TEXT || !payload || !size || !memchr(payload, 0, size)) return;
+  const char* command = (const char*)payload;
   if (strcmp(command, "on") == 0) sending = true;
   else if (strcmp(command, "off") == 0) sending = false;
   else if (strcmp(command, "toggle") == 0) sending = !sending;
-  else if (strncmp(command, "interval=", 9) == 0) interval.setFromRemote(command + 9);  // checked: 100-60000
-  publishState();  // also for unknown or refused commands, so the app stops waiting
+  else if (strncmp(command, "interval=", 9) == 0) setIntervalText(command + 9);
+  publishState();  // "?", unknown and refused commands get the state too
 }
 
 void setup() {
   Serial.begin(115200);
-  // Wi-Fi, server and device key: set over USB, or the sketch values.
-  config.begin(Serial, "ESP32-CAM", WIFI_SSID, WIFI_PASS);
-  nameSetting.maxLength(64);
-  nameSetting.onChange([](const char*) { makeName(); device.name(nameText); });  // sent at once when connected
-  e2eKey.maxLength(64);
-  e2eKey.onChange([](const char*) {});  // read for each picture: no restart needed
-  interval.range(100, 60000);
-  interval.onChange([](const char*) { publishState(); });
-  config.setServer("io.iosignal.net", 55488);
-  config.printServer();
-  makeName();
-  device.begin(nameText, "t=camera.1");  // $name and $ui: the official type
-  publishState(false);                   // the state at start
+  WiFi.mode(WIFI_STA);
+  WiFi.begin(WIFI_SSID, WIFI_PASS);
+  while (WiFi.status() != WL_CONNECTED) {
+    delay(500);
+    Serial.print(".");
+  }
+  Serial.print("\nWi-Fi IP: ");
+  Serial.println(WiFi.localIP());
 
   cameraReady = cameraSetup();
-  if (!cameraReady) Serial.println("Camera init failed: no pictures (board settings still work)");
+  if (!cameraReady) Serial.println("Camera init failed: no pictures");
 
   io.setRxBuffer(200);
   io.setLog([](const char* line) { Serial.println(line); });
   io.onReady(onReady);
   io.onMessage(onMessage);
-  if (config.key()) io.auth(config.key());  // a device key set over USB, else anonymous
-  io.begin(&client, config.host(), config.port());
+  // io.auth("ID_KEY");  // optional: your own device key ("id.key")
+  io.begin(&client, IO_HOST, IO_PORT);
 }
 
 void loop() {
-  config.loop();  // USB setup requests, Wi-Fi reconnect
-  if (!config.connected()) return;
+  if (WiFi.status() != WL_CONNECTED) return;
   io.loop();
   if (!cameraReady || !sending || io.state != IO_READY) return;
-  if (millis() - lastShot >= (unsigned long)interval.toInt()) {
+  if (millis() - lastShot >= intervalMs) {
     lastShot = millis();
     sendPicture();
   }

@@ -6,7 +6,7 @@ UNO R4 WiFi의 LED 매트릭스에 하트를 켜고 끕니다. D12 버튼은 bay
 
 - 보드: Arduino UNO R4 WiFi
 - 네트워크: Wi-Fi 2.4GHz 공유기
-- 앱: https://remocon.kr 또는 IOSignal Desktop 장치 제어 화면
+- 앱: https://remocon.kr 또는 https://app.iosignal.net 장치 화면
 - 연동: bayo.tv: 버튼을 누르면 #screen playToggle을 받습니다
 
 ## 배선
