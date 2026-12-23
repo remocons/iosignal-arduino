@@ -61,11 +61,13 @@ static const uint16_t C_BG = 0x0000, C_TEXT = 0xFFFF, C_DIM = 0x8410, C_LINE = 0
 // ---------------------------------------------------------------- official types
 // One control per line: kind|label|key|...
 //   S|label|key|cmdOn|cmdOff      switch, on when the key's state is 1/on/true
-//   L|label|key|cmd|min|max|step  slider ({v} in cmd is the value)
+//   L|label|key|cmd|min|max|step|fallback  slider ({v} in cmd is the value); without its key in
+//                                          the state it shows the fallback key (iris.2)
 //   B|label|cmd                   button
 //   O|label|key|cmd|label:value,… options (key may be empty)
 //   V|label|key|unit              value, read only
-// From _iosignal/devices/types (the web app's controls; colors are given as options).
+// The same controls as the web app (https://docs.iosignal.net/docs/devices/types); colors are
+// given as options.
 struct TypeSpec { const char* name; const char* view; const char* controls; };
 static const TypeSpec TYPES[] = {
   { "light.1", "bulb on=on",
@@ -77,6 +79,8 @@ static const TypeSpec TYPES[] = {
     "O|색상|color|color={v}|빨강:#ff0000,주황:#ff6000,노랑:#ffc000,초록:#00ff00,하늘:#00c0ff,파랑:#0000ff,보라:#a000ff,흰색:#ffffff" },
   { "fan.1", "fan on=on speed=speed",
     "S|전원|on|on|off\nL|풍량|speed|speed={v}|1|10|1\nS|회전|swing|swing=1|swing=0" },
+  { "relay1.1", "relays r1",
+    "S|릴레이|r1|r1=1|r1=0" },
   { "relay4.1", "relays r1 r2 r3 r4",
     "S|1번|r1|r1=1|r1=0\nS|2번|r2|r2=1|r2=0\nS|3번|r3|r3=1|r3=0\nS|4번|r4|r4=1|r4=0\nB|모두 켜기|all=1\nB|모두 끄기|all=0" },
   { "switch2.1", "relays s1 s2",
@@ -99,8 +103,8 @@ static const TypeSpec TYPES[] = {
     "S|LED 3|s3|s3=1|s3=0\nL|LED 3 밝기|b3|b3={v}|0|100|5\nS|LED 4|s4|s4=1|s4=0\nL|LED 4 밝기|b4|b4={v}|0|100|5" },
   { "iris.2", "",
     "L|전체 색상|h|h={v}|0|359|15\nL|전체 밝기|b|b={v}|0|100|5\n"
-    "L|LED 1 색상|h1|h1={v}|0|359|15\nL|LED 1 밝기|b1|b1={v}|0|100|5\nL|LED 2 색상|h2|h2={v}|0|359|15\nL|LED 2 밝기|b2|b2={v}|0|100|5\n"
-    "L|LED 3 색상|h3|h3={v}|0|359|15\nL|LED 3 밝기|b3|b3={v}|0|100|5\nL|LED 4 색상|h4|h4={v}|0|359|15\nL|LED 4 밝기|b4|b4={v}|0|100|5" },
+    "L|LED 1 색상|h1|h1={v}|0|359|15|h\nL|LED 1 밝기|b1|b1={v}|0|100|5|b\nL|LED 2 색상|h2|h2={v}|0|359|15|h\nL|LED 2 밝기|b2|b2={v}|0|100|5|b\n"
+    "L|LED 3 색상|h3|h3={v}|0|359|15|h\nL|LED 3 밝기|b3|b3={v}|0|100|5|b\nL|LED 4 색상|h4|h4={v}|0|359|15|h\nL|LED 4 밝기|b4|b4={v}|0|100|5|b" },
   { "camera.1", "",
     "S|전송|on|on|off\nO|간격|interval|interval={v}|0.1초:100,0.2초:200,0.5초:500,1초:1000,2초:2000,5초:5000" },
   { "camera-session.1", "",
@@ -222,6 +226,7 @@ struct Control {
   char key[16];
   char cmd[40];       // switch: on command; slider, options: template; button: the command
   char cmdOff[24];
+  char fallback[8];   // slider: the state key to read when key is not in the state
   int min, max, step;
   char options[200];  // label:value,…
   uint8_t option;     // chosen option
@@ -295,6 +300,7 @@ void addTypeControls(const char* spec) {
         field(p, len, 4, num, sizeof(num)); c.min = atoi(num);
         field(p, len, 5, num, sizeof(num)); c.max = atoi(num);
         field(p, len, 6, num, sizeof(num)); c.step = atoi(num) > 0 ? atoi(num) : 1;
+        field(p, len, 7, c.fallback, sizeof(c.fallback));
         break;
       case 'B':
         c.kind = K_BUTTON;
@@ -344,6 +350,12 @@ bool stateOf(const char* key, char* out, size_t n) {
   out[0] = 0;
   if (openIndex < 0 || !key[0]) return false;
   return iosignal::stateValue(devices[openIndex].state, key, out, n);
+}
+
+// The state value of a control. A device may leave out a key that has the same value as the
+// fallback one: iris.2 sends on=1;h=30;b=50 when its four LEDs are alike.
+bool controlValue(const Control& c, char* out, size_t n) {
+  return stateOf(c.key, out, n) || stateOf(c.fallback, out, n);
 }
 
 // Option i of "label:value,…" into label and value. Returns how many options there are.
@@ -404,7 +416,7 @@ void press(Control& c) {
   char v[24], label[24], cmd[64];
   switch (c.kind) {
     case K_SWITCH:
-      stateOf(c.key, v, sizeof(v));
+      controlValue(c, v, sizeof(v));
       sendCommand(isOn(v) ? c.cmdOff : c.cmd);
       break;
     case K_BUTTON:
@@ -417,7 +429,7 @@ void press(Control& c) {
       break;
     case K_SLIDER:
       if (!c.changing) {  // Enter on a slider: send the value shown
-        stateOf(c.key, v, sizeof(v));
+        controlValue(c, v, sizeof(v));
         c.value = v[0] ? atoi(v) : c.min;
       }
       sendSlider(c);
@@ -437,7 +449,7 @@ void adjust(Control& c, int dir) {
   if (c.kind == K_SLIDER) {
     if (!c.changing) {
       char v[12];
-      stateOf(c.key, v, sizeof(v));
+      controlValue(c, v, sizeof(v));
       c.value = v[0] ? atoi(v) : c.min;
     }
     c.value += dir * c.step;
@@ -734,7 +746,7 @@ void drawControls(int x, int y, int w) {
     const int vx = x + w / 2 + 10, vw = w / 2 - 14;
     switch (c.kind) {
       case K_SWITCH: {
-        stateOf(c.key, v, sizeof(v));
+        controlValue(c, v, sizeof(v));
         bool on = isOn(v);
         canvas.fillRoundRect(vx, yy + 3, 22, 11, 5, on ? C_ACCENT : C_OFF);
         canvas.fillCircle(on ? vx + 16 : vx + 5, yy + 8, 4, C_TEXT);
@@ -743,7 +755,7 @@ void drawControls(int x, int y, int w) {
       case K_SLIDER: {
         int val;
         if (c.changing) val = c.value;
-        else { stateOf(c.key, v, sizeof(v)); val = v[0] ? atoi(v) : c.min; }
+        else { controlValue(c, v, sizeof(v)); val = v[0] ? atoi(v) : c.min; }
         int range = c.max > c.min ? c.max - c.min : 1;
         int bw = vw - 30;
         canvas.drawRoundRect(vx, yy + 5, bw, 6, 3, C_DIM);
@@ -758,7 +770,7 @@ void drawControls(int x, int y, int w) {
         drawFit(vx, yy + 2, v, vw);
         break;
       case K_VALUE:
-        stateOf(c.key, v, sizeof(v));
+        controlValue(c, v, sizeof(v));
         strncat(v, c.cmd, sizeof(v) - strlen(v) - 1);
         drawFit(vx, yy + 2, v[0] ? v : "-", vw);
         break;
