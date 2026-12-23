@@ -101,7 +101,15 @@
     "examples/iris-button-controller/web-setup/web-setup.ino",
     "examples/iris-group/web-setup/web-setup.ino",
     "examples/iris-rgb/web-setup/web-setup.ino",
-    "examples/wifi-simple/web-setup/web-setup.ino"
+    "examples/wifi-simple/web-setup/web-setup.ino",
+    "examples/odroid-go-bayo/README.md",
+    "examples/odroid-go-bayo/odroid-go-bayo.ino",
+    "examples/odroid-go-bayo/web-setup/web-setup.ino",
+    "examples/odroid-go-buttons/README.md",
+    "examples/odroid-go-buttons/odroid-go-buttons.ino",
+    "examples/odroid-go-remocon/README.md",
+    "examples/odroid-go-remocon/odroid-go-remocon.ino",
+    "examples/odroid-go-remocon/web-setup/web-setup.ino"
   ],
   "local": [
     ".gitignore",
