@@ -62,6 +62,15 @@ void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
   if (value) digitalWrite(LED_PIN, value == '1' ? HIGH : LOW); // no key for this board: keep the LED
 }
 
+// True while Wi-Fi is connected. The ESP32 core gives up when the router refuses a join
+// (it can, right after a reset), so try again every 10 seconds.
+bool wifiReady() {
+  static unsigned long triedAt = 0;
+  if (WiFi.status() == WL_CONNECTED) { triedAt = millis(); return true; }
+  if (millis() - triedAt > 10000) { triedAt = millis(); WiFi.reconnect(); }
+  return false;
+}
+
 void setup() {
   Serial.begin(115200);
   pinMode(LED_PIN, OUTPUT);
@@ -70,7 +79,7 @@ void setup() {
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   Serial.print("Wi-Fi: connecting");
-  while (WiFi.status() != WL_CONNECTED) { delay(500); Serial.print('.'); }
+  while (!wifiReady()) { delay(500); Serial.print('.'); }
   Serial.print("\nWi-Fi: "); Serial.println(WiFi.localIP());
 
   io.setRxBuffer(256);
@@ -82,5 +91,5 @@ void setup() {
 }
 
 void loop() {
-  if (WiFi.status() == WL_CONNECTED) io.loop(); // the ESP32 core rejoins a lost Wi-Fi by itself
+  if (wifiReady()) io.loop();
 }

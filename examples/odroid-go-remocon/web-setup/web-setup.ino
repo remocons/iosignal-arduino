@@ -56,6 +56,7 @@ struct Axis;
 #define SERVER_URL "io.iosignal.net"
 #define SERVER_PORT 55488
 
+#define RX_BUFFER 8192     // the server sends nothing larger; long states (bayo.tv sends the video details)
 #define MAX_DEVICES 24
 #define MAX_TABS 8
 #define MAX_CONTROLS 16
@@ -974,7 +975,7 @@ void onReady() {
 
 void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
   // A copy with an end: MJSON values (two or more) are a JSON array that is not always terminated.
-  static char text[1024];
+  static char text[RX_BUFFER];
   size_t n = payload && (type == IOSignal::TEXT || type == IOSignal::MJSON) ? (size < sizeof(text) - 1 ? size : sizeof(text) - 1) : 0;
   memcpy(text, payload, n);
   text[n] = 0;
@@ -1072,7 +1073,7 @@ void setup() {
   nameSetting.onChange([](const char*) { if (io.state == IO_READY) sendInfo(); });
   config.setServer(SERVER_URL, SERVER_PORT);
   config.printServer();
-  io.setRxBuffer(1024);  // panels, views and long states (bayo.tv sends the video details)
+  io.setRxBuffer(RX_BUFFER);
   io.setLog([](const char* line) { Serial.println(line); });
   io.onReady(&onReady);
   io.onMessage(&onMessage);

@@ -984,6 +984,15 @@ void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
   }
 }
 
+// True while Wi-Fi is connected. The ESP32 core gives up when the router refuses a join
+// (it can, right after a reset), so try again every 10 seconds.
+bool wifiReady() {
+  static unsigned long triedAt = 0;
+  if (WiFi.status() == WL_CONNECTED) { triedAt = millis(); return true; }
+  if (millis() - triedAt > 10000) { triedAt = millis(); WiFi.reconnect(); }
+  return false;
+}
+
 void setup() {
   auto cfg = M5.config();
   M5Cardputer.begin(cfg, true);
@@ -1023,7 +1032,7 @@ unsigned long drawnAt = 0;
 
 void loop() {
   M5Cardputer.update();
-  const bool connected = WiFi.status() == WL_CONNECTED;
+  const bool connected = wifiReady();
   if (connected) io.loop();
   if (connected != wasConnected || io.state != lastIoState) {
     wasConnected = connected;

@@ -45,6 +45,7 @@ const char* WIFI_PASS = "WIFI_PASS";
 const char* IO_HOST = "io.iosignal.net";
 const uint16_t IO_PORT = 55488;
 
+#define RX_BUFFER 8192     // the server sends nothing larger; long states (bayo.tv sends the video details)
 #define MAX_DEVICES 24
 #define MAX_TABS 8
 #define MAX_CONTROLS 16
@@ -958,7 +959,7 @@ void onReady() {
 
 void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
   // A copy with an end: MJSON values (two or more) are a JSON array that is not always terminated.
-  static char text[1024];
+  static char text[RX_BUFFER];
   size_t n = payload && (type == IOSignal::TEXT || type == IOSignal::MJSON) ? (size < sizeof(text) - 1 ? size : sizeof(text) - 1) : 0;
   memcpy(text, payload, n);
   text[n] = 0;
@@ -1053,7 +1054,7 @@ void setup() {
 
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);  // the display shows the progress, so do not wait here
-  io.setRxBuffer(1024);  // panels, views and long states (bayo.tv sends the video details)
+  io.setRxBuffer(RX_BUFFER);
   io.setLog([](const char* line) { Serial.println(line); });
   io.onReady(&onReady);
   io.onMessage(&onMessage);
@@ -1068,6 +1069,10 @@ unsigned long drawnAt = 0;
 
 void loop() {
   const bool connected = WiFi.status() == WL_CONNECTED;
+  // The core stops trying when the router refuses a join (it can, right after a reset): try again.
+  static unsigned long wifiAt = 0;
+  if (connected) wifiAt = millis();
+  else if (millis() - wifiAt > 10000) { wifiAt = millis(); WiFi.reconnect(); }
   if (connected) io.loop();
   if (connected != wasConnected || io.state != lastIoState) {
     wasConnected = connected;

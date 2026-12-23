@@ -60,6 +60,15 @@ void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
   if (strcmp(tag, "#homeButton") == 0) digitalWrite(LED_PIN, !digitalRead(LED_PIN));
 }
 
+// True while Wi-Fi is connected. The ESP32 core gives up when the router refuses a join
+// (it can, right after a reset), so try again every 10 seconds.
+bool wifiReady() {
+  static unsigned long triedAt = 0;
+  if (WiFi.status() == WL_CONNECTED) { triedAt = millis(); return true; }
+  if (millis() - triedAt > 10000) { triedAt = millis(); WiFi.reconnect(); }
+  return false;
+}
+
 void setup() {
   pinMode(LED_PIN, OUTPUT);
   digitalWrite(LED_PIN, HIGH);
@@ -71,7 +80,7 @@ void setup() {
   Serial.println();
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
-  while (WiFi.status() != WL_CONNECTED) {
+  while (!wifiReady()) {
     delay(500);
     Serial.print(".");
   }
@@ -87,7 +96,7 @@ void setup() {
 }
 
 void loop() {
-  if (WiFi.status() == WL_CONNECTED) io.loop();
+  if (wifiReady()) io.loop();
   button.update();
   if (button.pressed()) {
     Serial.println("down");

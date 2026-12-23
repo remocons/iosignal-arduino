@@ -125,11 +125,20 @@ void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
   publishState();  // "?", unknown and refused commands get the state too
 }
 
+// True while Wi-Fi is connected. The ESP32 core gives up when the router refuses a join
+// (it can, right after a reset), so try again every 10 seconds.
+bool wifiReady() {
+  static unsigned long triedAt = 0;
+  if (WiFi.status() == WL_CONNECTED) { triedAt = millis(); return true; }
+  if (millis() - triedAt > 10000) { triedAt = millis(); WiFi.reconnect(); }
+  return false;
+}
+
 void setup() {
   Serial.begin(115200);
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
-  while (WiFi.status() != WL_CONNECTED) {
+  while (!wifiReady()) {
     delay(500);
     Serial.print(".");
   }
@@ -148,7 +157,7 @@ void setup() {
 }
 
 void loop() {
-  if (WiFi.status() != WL_CONNECTED) return;
+  if (!wifiReady()) return;
   io.loop();
   if (!cameraReady || !sending || io.state != IO_READY) return;
   if (millis() - lastShot >= intervalMs) {

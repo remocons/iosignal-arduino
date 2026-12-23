@@ -16,6 +16,14 @@ const char* IO_HOST = "io.iosignal.net";
 const uint16_t IO_PORT = 55488;
 WiFiClient client;
 IOSignal io;
+// True while Wi-Fi is connected. The ESP32 core gives up when the router refuses a join
+// (it can, right after a reset), so try again every 10 seconds.
+bool wifiReady() {
+  static unsigned long triedAt = 0;
+  if (WiFi.status() == WL_CONNECTED) { triedAt = millis(); return true; }
+  if (millis() - triedAt > 10000) { triedAt = millis(); WiFi.reconnect(); }
+  return false;
+}
 void connectNetwork() {
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);
@@ -26,7 +34,7 @@ void connectNetwork() {
   io.begin(&client, IO_HOST, IO_PORT);
 }
 void pollNetwork() {
-  if (WiFi.status() == WL_CONNECTED) io.loop();
+  if (wifiReady()) io.loop();
 }
 
 const uint8_t DATA_PIN = 4, STATUS_LED = 8;

@@ -86,6 +86,15 @@ void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
   }
 }
 
+// True while Wi-Fi is connected. The ESP32 core gives up when the router refuses a join
+// (it can, right after a reset), so try again every 10 seconds.
+bool wifiReady() {
+  static unsigned long triedAt = 0;
+  if (WiFi.status() == WL_CONNECTED) { triedAt = millis(); return true; }
+  if (millis() - triedAt > 10000) { triedAt = millis(); WiFi.reconnect(); }
+  return false;
+}
+
 void setup() {
   Serial.begin(115200);
   Serial.println();
@@ -108,7 +117,7 @@ void setup() {
 }
 
 void loop() {
-  if (WiFi.status() == WL_CONNECTED) io.loop();
+  if (wifiReady()) io.loop();
   for (uint8_t i = 0; i < 2; i++) {
     buttons[i].update();
     if (buttons[i].pressed()) press(i);

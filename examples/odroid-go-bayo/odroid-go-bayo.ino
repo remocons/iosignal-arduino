@@ -48,6 +48,7 @@ const uint16_t IO_PORT = 55488;
 // Empty: the screens on the same router.
 const char* BAYO_CHANNEL = "";
 
+#define RX_BUFFER 8192     // the server sends nothing larger; $categories (the category names) is up to 4 KB
 #define MAX_SCREENS 8
 #define MAX_OTHERS 24      // devices that answered but are not screens
 #define MAX_CATEGORIES 32
@@ -789,7 +790,7 @@ void onReady() {
 
 void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
   // A copy with an end: MJSON values (two or more) are a JSON array that is not always terminated.
-  static char text[2048];
+  static char text[RX_BUFFER];
   size_t n = payload && (type == IOSignal::TEXT || type == IOSignal::MJSON || type == IOSignal::OBJECT)
                  ? (size < sizeof(text) - 1 ? size : sizeof(text) - 1) : 0;
   memcpy(text, payload, n);
@@ -903,7 +904,7 @@ void setup() {
   WiFi.mode(WIFI_STA);
   WiFi.begin(WIFI_SSID, WIFI_PASS);  // the display shows the progress, so do not wait here
   setTags();
-  io.setRxBuffer(2048);  // bayo.tv $state carries the video details; $categories the category names
+  io.setRxBuffer(RX_BUFFER);
   io.setLog([](const char* line) { Serial.println(line); });
   io.onReady(&onReady);
   io.onMessage(&onMessage);
@@ -918,6 +919,10 @@ unsigned long drawnAt = 0, researchAt = 0;
 
 void loop() {
   const bool connected = WiFi.status() == WL_CONNECTED;
+  // The core stops trying when the router refuses a join (it can, right after a reset): try again.
+  static unsigned long wifiAt = 0;
+  if (connected) wifiAt = millis();
+  else if (millis() - wifiAt > 10000) { wifiAt = millis(); WiFi.reconnect(); }
   pollKeys();  // controls first
   if (connected) io.loop();
   if (connected != wasConnected || io.state != lastIoState) {

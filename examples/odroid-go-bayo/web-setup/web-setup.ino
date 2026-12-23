@@ -56,6 +56,7 @@ struct Axis;
 #define SERVER_URL "io.iosignal.net"
 #define SERVER_PORT 55488
 
+#define RX_BUFFER 8192     // the server sends nothing larger; $categories (the category names) is up to 4 KB
 #define MAX_SCREENS 8
 #define MAX_OTHERS 24      // devices that answered but are not screens
 #define MAX_CATEGORIES 32
@@ -804,7 +805,7 @@ void onReady() {
 
 void onMessage(char* tag, uint8_t type, uint8_t* payload, size_t size) {
   // A copy with an end: MJSON values (two or more) are a JSON array that is not always terminated.
-  static char text[2048];
+  static char text[RX_BUFFER];
   size_t n = payload && (type == IOSignal::TEXT || type == IOSignal::MJSON || type == IOSignal::OBJECT)
                  ? (size < sizeof(text) - 1 ? size : sizeof(text) - 1) : 0;
   memcpy(text, payload, n);
@@ -923,7 +924,7 @@ void setup() {
   setTags();
   config.setServer(SERVER_URL, SERVER_PORT);
   config.printServer();
-  io.setRxBuffer(2048);  // bayo.tv $state carries the video details; $categories the category names
+  io.setRxBuffer(RX_BUFFER);
   io.setLog([](const char* line) { Serial.println(line); });
   io.onReady(&onReady);
   io.onMessage(&onMessage);

@@ -39,7 +39,7 @@
 | 장치 | 같은 공유기의 장치 | `#search` |  | 접속할 때, 목록의 MENU, 앱 카드의 scan 버튼에서 보냅니다. 채널(BAYO_CHANNEL, web-setup은 보드 설정 channel)을 정하면 bayo:<channel>:search로 보냅니다. |
 | bayo.tv 화면 | 장치 | `#notify` | `<cid>` | 채널을 정하면 bayo:<channel>:notify. 답한 장치마다 $name을 구독해 화면인지 봅니다(분류 tv, 또는 이름에 bayo.tv·screen·스크린·바플). 화면이 아니면 구독을 끊습니다. |
 | 장치 | 서버 | `<cid>@$state` | `구독` | 화면마다 구독합니다. 값은 ["state=playing", {title, author, chapterTitle, chapterCount, chapters.index, categoryId, favorite, volume, muted}] 두 값입니다. |
-| 장치 | 서버 | `<cid>@$categories` | `구독` | 제어하는 화면만 구독해 카테고리 id의 이름을 보여 줍니다. 2048바이트를 넘으면 받지 않고 id를 보여 줍니다. |
+| 장치 | 서버 | `<cid>@$categories` | `구독` | 제어하는 화면만 구독해 카테고리 id의 이름을 보여 줍니다. 이름을 모르는 카테고리는 id를 보여 줍니다. |
 | 장치 | bayo.tv 화면 | `<cid>@` | `playToggle, left, right, vol+, vol-, mute, up, down, favorite` | left·right는 챕터가 있으면 챕터, 없으면 영상을 옮깁니다. up·down은 이전·다음 카테고리입니다. 화면이 $state를 다시 보내면 화면이 바뀝니다. |
 | 서버 | 장치 | `<cid>@$state` | `close` | 화면 페이지를 닫거나 새로 고치면 '연결 끊김'으로 보이고, 3초 뒤부터 10초마다 다시 찾습니다(새로 고친 페이지는 CID가 바뀜). |
 | 장치 | 서버 | `@$name` | `ODROID-GO TV Remote:HOME` | 이 보드의 이름과 분류입니다(web-setup은 보드 설정 name). |
@@ -58,6 +58,7 @@
 - (web-setup 소스) 2026-11-22 ODROID-GO에서 확인: Wi-Fi 접속, bayo.tv 화면 표시와 배치, 글꼴에 없는 글자를 네모 하나로 줄이는 것, A 재생/일시정지가 바로 되고 한 번 누르면 한 번만 동작하는 것.
 - 버튼을 인터럽트로 읽으면 뗄 때의 떨림을 두 번째 눌림으로 받을 수 있어, 5ms마다 읽는 작업을 씁니다.
 - 업로드가 중간에 실패하면 Upload Speed를 460800으로 낮춥니다.
+- 2026-12-23 ODROID-GO에서 확인(Wi-Fi는 보드에 저장된 값을 쓰고, 버튼은 시리얼로 대신 누름): 기본 소스로 bayo.tv 화면 찾기, 카테고리 이름 27개 받기, 시험용 화면에 명령 9가지(playToggle, favorite, vol+, vol-, mute, left, right, up, down)를 보내고 바뀐 상태 받기.
 
 ## 두 소스의 차이
 
@@ -70,7 +71,7 @@
 | 서버, 장치 키(id.key) | 스케치의 `io.begin()`과 `io.auth()`에 씁니다 | 브라우저에서 넣고, 비우면 스케치의 값을 씁니다 |
 | 값을 바꿀 때 | 스케치를 고쳐 다시 업로드합니다 | 다시 업로드하지 않고 브라우저에서 바꿉니다 |
 | 펌웨어 설치 | Arduino IDE나 arduino-cli로 컴파일해 올립니다 | 왼쪽 방법과, 예제 페이지의 "펌웨어 설치"(브라우저) 둘 다 됩니다 |
-| Wi-Fi 재접속 | 보드 코어의 자동 재접속에 맡깁니다 | `IOSignalConfig`가 다시 시도합니다 |
+| Wi-Fi 재접속 | 보드 코어의 자동 재접속에 더해, 10초 동안 접속하지 못하면 스케치가 다시 시도합니다 | `IOSignalConfig`가 다시 시도합니다 |
 | 이름·분류($name) | 스케치의 `$name` 값 | 보드 설정 `name` |
 | bayo.tv 채널 | 상수 `BAYO_CHANNEL` | 보드 설정 `channel`. 바꾸면 바로 다시 찾습니다 |
 | Wi-Fi 연결 화면 | 접속하려는 `WIFI_SSID`를 보여 줍니다 | 보드 설정 페이지의 주소를 보여 줍니다 |
