@@ -170,6 +170,15 @@ Boho, which handles login and encryption, is in `src/Boho.cpp` and `src/BohoAsco
 
 ## Changes by version
 
+### 10.19.0
+
+The library code is the same as in 10.18.0 (only `IOSIGNAL_VERSION` changed). The examples changed.
+
+- **The ESP32 and ESP8266 examples have two sources.** `<example>/<example>.ino` is the default source, which connects and sends signals directly with the Wi-Fi library and `IOSignal.h`. The earlier source, set from a browser, moved to `<example>/web-setup/web-setup.ino`. For a board that uses settings stored from the browser, upload `web-setup`: the default source does not read them.
+- **Three ODROID-GO examples:** `odroid-go-remocon` finds and controls devices, `odroid-go-bayo` is a bayo.tv remote, and `odroid-go-buttons` tests the buttons.
+- **The default ESP32 sources try Wi-Fi again every 10 seconds.** A router can refuse a board for a moment when it was reset while connected (seen with a mixed WPA2/WPA3 router), and the ESP32 core does not try again by itself then.
+- `cardputer-remocon` reads `relay1.1` and the short state of `iris.2` (`on=1;h=30;b=50`).
+
 ### 10.18.0
 
 Every new feature is optional: a sketch that does not call it connects as with 10.4.1. The `setCaps()` features are on only when the server agrees (IOSignal JavaScript 10.18.0 or later); with an older server they stay off and everything else works.
