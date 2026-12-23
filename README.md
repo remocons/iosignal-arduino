@@ -106,13 +106,14 @@ void loop() {
 | 릴레이와 버튼 제어기 | `esp8266-relay4ch`, `esp01-relay-button`, `button-controller`, `esp01-button-controller`, `esp01-worynim-button`, `Remocon8266-button-controller` | (Remocon8266: U8g2) |
 | 장치 하나 | `esp32-cid-led`, `d1-mini-led-button`, `Remocon8266-basic`, `Remocon8266-tv`, `Remocon8266-scanner` | (Remocon8266: U8g2) |
 | 주머니 리모컨 (M5Stack Cardputer) | `cardputer-remocon` | M5Cardputer (Partition Scheme: Minimal SPIFFS) |
+| 휴대용 게임기 (ODROID-GO) | `odroid-go-remocon`, `odroid-go-bayo`, `odroid-go-buttons` | LovyanGFX (`odroid-go-remocon`, `odroid-go-bayo`는 Partition Scheme: Minimal SPIFFS) |
 | 카메라 (ESP32-CAM) | `esp32cam`, `esp32cam-session` | |
 | 그룹 채널 | `esp32-group-led`, `wifi-simple` | |
 | UNO | `uno-ethernet-button`, `uno-ethernet-ir`, `uno-r4-wifi-heart` | Ethernet, (IR: IRremote) |
 
 ### 기본 소스와 웹 설정판 (ESP32·ESP8266)
 
-ESP32·ESP8266 예제는 소스가 둘입니다. 장치 이름, 화면, 명령은 같고 설정하는 방법이 다릅니다. UNO 예제는 기본 소스만 있습니다.
+ESP32·ESP8266 예제는 소스가 둘입니다. 장치 이름, 화면, 명령은 같고 설정하는 방법이 다릅니다. UNO 예제와 통신 없는 하드웨어 예제 `odroid-go-buttons`는 기본 소스만 있습니다.
 
 | | 기본 소스 `<예제>/<예제>.ino` | 웹 설정판 `<예제>/web-setup/web-setup.ino` |
 | --- | --- | --- |
@@ -129,7 +130,7 @@ ESP32·ESP8266 예제는 소스가 둘입니다. 장치 이름, 화면, 명령�
 
 ### 장치 규칙과 도우미 헤더
 
-장치 예제는 [remocon.kr](https://remocon.kr/) 같은 웹앱이 찾아 카드로 보여 주고 제어합니다. 이름(`$name`), 화면(`$ui`), 상태(`$state`)를 알리는 규칙은 [장치 만들기 (app.iosignal.net 호환)](https://docs.iosignal.net/docs/arduino/iosignal-device)에 있습니다. 웹 설정판이 함께 쓰는 도우미 헤더는 다음과 같습니다. 기본 소스는 `cardputer-remocon`(`IOSignalUi.h`, `IOSignalBinding.h`)만 빼고 쓰지 않습니다.
+장치 예제는 [remocon.kr](https://remocon.kr/) 같은 웹앱이 찾아 카드로 보여 주고 제어합니다. 이름(`$name`), 화면(`$ui`), 상태(`$state`)를 알리는 규칙은 [장치 만들기 (app.iosignal.net 호환)](https://docs.iosignal.net/docs/arduino/iosignal-device)에 있습니다. 웹 설정판이 함께 쓰는 도우미 헤더는 다음과 같습니다. 기본 소스는 쓰지 않습니다. 다른 장치를 읽는 `cardputer-remocon`, `odroid-go-remocon`(`IOSignalUi.h`, `IOSignalBinding.h`)과 `odroid-go-bayo`(`IOSignalUi.h`)만 예외입니다.
 
 - `IOSignalDevice.h`: 앱이 찾고 제어하는 장치의 접속 순서, 검색 응답, 상태 보내기, 순간 사건(모든 보드, 10.18.0).
 - `IOSignalUi.h`: `$name`(`이름:분류`)과 `$ui` 만들기·읽기(`formatName()`, `formatNameSetting()`, `nameOf()`, `categoryOf()`, `isExtendedUi()`).

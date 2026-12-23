@@ -106,13 +106,14 @@ Parts, wiring, steps, browser firmware install and board settings for each examp
 | Relays and button controllers | `esp8266-relay4ch`, `esp01-relay-button`, `button-controller`, `esp01-button-controller`, `esp01-worynim-button`, `Remocon8266-button-controller` | (Remocon8266: U8g2) |
 | Single devices | `esp32-cid-led`, `d1-mini-led-button`, `Remocon8266-basic`, `Remocon8266-tv`, `Remocon8266-scanner` | (Remocon8266: U8g2) |
 | Pocket remote (M5Stack Cardputer) | `cardputer-remocon` | M5Cardputer (Partition Scheme: Minimal SPIFFS) |
+| Handheld console (ODROID-GO) | `odroid-go-remocon`, `odroid-go-bayo`, `odroid-go-buttons` | LovyanGFX (`odroid-go-remocon` and `odroid-go-bayo` need Partition Scheme: Minimal SPIFFS) |
 | Cameras (ESP32-CAM) | `esp32cam`, `esp32cam-session` | |
 | Group channels | `esp32-group-led`, `wifi-simple` | |
 | UNO | `uno-ethernet-button`, `uno-ethernet-ir`, `uno-r4-wifi-heart` | Ethernet, (IR: IRremote) |
 
 ### Default source and web-setup source (ESP32, ESP8266)
 
-ESP32 and ESP8266 examples come as two sketches. The device name, screen and commands are the same; how you set them up differs. UNO examples have the default source only.
+ESP32 and ESP8266 examples come as two sketches. The device name, screen and commands are the same; how you set them up differs. UNO examples and `odroid-go-buttons`, a hardware example without communication, have the default source only.
 
 | | Default source `<example>/<example>.ino` | Web setup `<example>/web-setup/web-setup.ino` |
 | --- | --- | --- |
@@ -129,7 +130,7 @@ The default source does not read values stored by the web-setup source. When you
 
 ### Device rules and helper headers
 
-Web apps such as [remocon.kr](https://remocon.kr/) find the device examples and show each as a card. The rules for announcing the name (`$name`), screen (`$ui`) and state (`$state`) are in [Building a device (app.iosignal.net compatible)](https://docs.iosignal.net/en/docs/arduino/iosignal-device). The web-setup sources share these helper headers. The default sources use none of them, except `cardputer-remocon` (`IOSignalUi.h`, `IOSignalBinding.h`):
+Web apps such as [remocon.kr](https://remocon.kr/) find the device examples and show each as a card. The rules for announcing the name (`$name`), screen (`$ui`) and state (`$state`) are in [Building a device (app.iosignal.net compatible)](https://docs.iosignal.net/en/docs/arduino/iosignal-device). The web-setup sources share these helper headers. The default sources use none of them, except the ones that read other devices: `cardputer-remocon` and `odroid-go-remocon` (`IOSignalUi.h`, `IOSignalBinding.h`) and `odroid-go-bayo` (`IOSignalUi.h`):
 
 - `IOSignalDevice.h`: the connect sequence, search reply, state and momentary events of a device that apps find and control (every board, 10.18.0).
 - `IOSignalUi.h`: builds and reads `$name` (`name:category`) and `$ui` (`formatName()`, `formatNameSetting()`, `nameOf()`, `categoryOf()`, `isExtendedUi()`).
