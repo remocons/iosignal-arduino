@@ -110,7 +110,26 @@ void loop() {
 | 그룹 채널 | `esp32-group-led`, `wifi-simple` | |
 | UNO | `uno-ethernet-button`, `uno-ethernet-ir`, `uno-r4-wifi-heart` | Ethernet, (IR: IRremote) |
 
-장치 예제는 [remocon.kr](https://remocon.kr/) 같은 웹앱이 찾아 카드로 보여 주고 제어합니다. 이름(`$name`), 화면(`$ui`), 상태(`$state`)를 알리는 규칙은 [장치 만들기 (app.iosignal.net 호환)](https://docs.iosignal.net/docs/arduino/iosignal-device)에 있습니다. 예제들이 함께 쓰는 도우미 헤더는 다음과 같습니다.
+### 기본 소스와 웹 설정판 (ESP32·ESP8266)
+
+ESP32·ESP8266 예제는 소스가 둘입니다. 장치 이름, 화면, 명령은 같고 설정하는 방법이 다릅니다. UNO 예제는 기본 소스만 있습니다.
+
+| | 기본 소스 `<예제>/<예제>.ino` | 웹 설정판 `<예제>/web-setup/web-setup.ino` |
+| --- | --- | --- |
+| 쓰는 헤더 | Wi-Fi 라이브러리, `IOSignal.h` (부품 라이브러리는 따로) | `IOSignalConfig.h`와 도우미 헤더도 사용 |
+| Wi-Fi, 서버, 장치 키(id.key) | 스케치의 상수에 쓰고 업로드 | 브라우저에서 USB로 넣고 보드가 저장 |
+| 이름, 제어 대상, 버튼 동작 같은 옵션 | 스케치의 상수 | 보드 설정(`IOSignalSetting`), 다시 빌드하지 않음 |
+| 시그널 | `io.subscribe()`, `io.signal()`로 직접 | 장치 예제는 대부분 `IOSignalDevice.h`가 접속 순서와 검색 응답을 맡음 |
+| 브라우저 펌웨어 설치 | 없음 | [arduino.iosignal.net](https://arduino.iosignal.net/)의 펌웨어가 이 소스 |
+| 맞는 경우 | 코드를 읽고 고쳐 쓸 때 | 코드를 고치지 않고 설치해 쓰거나, 보드마다 설정이 다를 때 |
+
+버튼 제어기 예제는 기본 소스가 더 단순합니다. 대상은 상수 하나이고 버튼이 하는 일도 정해져 있습니다. 버튼마다 다른 동작, 다른 장치, 그룹 채널은 웹 설정판에서 고릅니다. 예제마다 다른 점은 예제 폴더의 `README.md` "두 소스의 차이"에 있습니다.
+
+웹 설정판이 저장한 값은 기본 소스가 읽지 않습니다. 기본 소스로 바꿔 올릴 때는 필요한 값을 스케치에 씁니다.
+
+### 장치 규칙과 도우미 헤더
+
+장치 예제는 [remocon.kr](https://remocon.kr/) 같은 웹앱이 찾아 카드로 보여 주고 제어합니다. 이름(`$name`), 화면(`$ui`), 상태(`$state`)를 알리는 규칙은 [장치 만들기 (app.iosignal.net 호환)](https://docs.iosignal.net/docs/arduino/iosignal-device)에 있습니다. 웹 설정판이 함께 쓰는 도우미 헤더는 다음과 같습니다. 기본 소스는 `cardputer-remocon`(`IOSignalUi.h`, `IOSignalBinding.h`)만 빼고 쓰지 않습니다.
 
 - `IOSignalDevice.h`: 앱이 찾고 제어하는 장치의 접속 순서, 검색 응답, 상태 보내기, 순간 사건(모든 보드, 10.18.0).
 - `IOSignalUi.h`: `$name`(`이름:분류`)과 `$ui` 만들기·읽기(`formatName()`, `formatNameSetting()`, `nameOf()`, `categoryOf()`, `isExtendedUi()`).

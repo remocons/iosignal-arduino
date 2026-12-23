@@ -110,7 +110,26 @@ Parts, wiring, steps, browser firmware install and board settings for each examp
 | Group channels | `esp32-group-led`, `wifi-simple` | |
 | UNO | `uno-ethernet-button`, `uno-ethernet-ir`, `uno-r4-wifi-heart` | Ethernet, (IR: IRremote) |
 
-Web apps such as [remocon.kr](https://remocon.kr/) find the device examples and show each as a card. The rules for announcing the name (`$name`), screen (`$ui`) and state (`$state`) are in [Building a device (app.iosignal.net compatible)](https://docs.iosignal.net/en/docs/arduino/iosignal-device). The examples share these helper headers:
+### Default source and web-setup source (ESP32, ESP8266)
+
+ESP32 and ESP8266 examples come as two sketches. The device name, screen and commands are the same; how you set them up differs. UNO examples have the default source only.
+
+| | Default source `<example>/<example>.ino` | Web setup `<example>/web-setup/web-setup.ino` |
+| --- | --- | --- |
+| Headers | The Wi-Fi library and `IOSignal.h` (plus part libraries) | `IOSignalConfig.h` and the helper headers too |
+| Wi-Fi, server, device key (`id.key`) | Constants in the sketch, then upload | Entered in a browser over USB and kept by the board |
+| Options such as name, target and button actions | Constants in the sketch | Board settings (`IOSignalSetting`), no rebuild |
+| Signals | Sent directly with `io.subscribe()` and `io.signal()` | In most device examples `IOSignalDevice.h` handles the connect sequence and search replies |
+| Browser firmware install | No | The firmware on [arduino.iosignal.net](https://arduino.iosignal.net/) is this source |
+| Use it when | You want to read and change the code | You want to install without editing code, or each board has its own settings |
+
+The button controller examples are simpler in the default source: one constant target and fixed button actions. Per-button actions, other devices and group channels are chosen in the web-setup source. What differs in each example is in the "두 소스의 차이" section of its folder's `README.md` (Korean).
+
+The default source does not read values stored by the web-setup source. When you switch to the default source, write the values you need in the sketch.
+
+### Device rules and helper headers
+
+Web apps such as [remocon.kr](https://remocon.kr/) find the device examples and show each as a card. The rules for announcing the name (`$name`), screen (`$ui`) and state (`$state`) are in [Building a device (app.iosignal.net compatible)](https://docs.iosignal.net/en/docs/arduino/iosignal-device). The web-setup sources share these helper headers. The default sources use none of them, except `cardputer-remocon` (`IOSignalUi.h`, `IOSignalBinding.h`):
 
 - `IOSignalDevice.h`: the connect sequence, search reply, state and momentary events of a device that apps find and control (every board, 10.18.0).
 - `IOSignalUi.h`: builds and reads `$name` (`name:category`) and `$ui` (`formatName()`, `formatNameSetting()`, `nameOf()`, `categoryOf()`, `isExtendedUi()`).
